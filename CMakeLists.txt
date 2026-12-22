@@ -45,6 +45,7 @@ set(BACKEND_SOURCES
     cpp_backend/src/routing/AStar.cpp
     cpp_backend/src/utils/MapLoader.cpp
     cpp_backend/src/server/WebSocketServer.cpp
+    cpp_backend/src/server/WebSocket.cpp
     cpp_backend/src/utils/StatisticsManager.cpp
     cpp_backend/src/utils/Json.cpp
     cpp_backend/src/utils/Observer.cpp
@@ -121,3 +122,56 @@ target_link_libraries(test_history_unit PRIVATE traffic_core)
 #MOBIL lane-change test===============================================================
 add_executable(test_lane_changes_unit tests/unit_tests/test_lane_changes.cpp)
 target_link_libraries(test_lane_changes_unit PRIVATE traffic_core)
+
+# ===========================================================================
+# 3D Urban Traffic Sandbox (specs/001-3d-traffic-sandbox)
+# ===========================================================================
+
+# MinGW only: link the compiler's runtime into the new programs. Git Bash ships
+# an older libstdc++ that shadows the compiler's on PATH, and a program that
+# picks it up exits at load time without printing anything.
+function(sandbox_static_runtime target)
+    if(MINGW)
+        target_link_options(${target} PRIVATE -static)
+    endif()
+endfunction()
+
+# Headless engine. Standard library only: no sockets, files, clock or rendering.
+add_library(sim_core STATIC
+    sim_core/src/network.cpp
+    sim_core/src/world.cpp
+    sim_core/src/motion.cpp
+    sim_core/src/perception.cpp
+    sim_core/src/lateral.cpp
+    sim_core/src/junctions.cpp
+    sim_core/src/scenarios.cpp
+    sim_core/src/wiring.cpp
+    sim_core/src/import_graph.cpp
+    sim_core/src/import.cpp
+    sim_core/src/surgery.cpp
+    sim_core/src/errands.cpp
+)
+target_include_directories(sim_core PUBLIC sim_core/include)
+
+# Headless verification of the engine's guarantees. Exits non-zero on failure.
+add_executable(qa_simulation_suite tests/qa_simulation_suite.cpp sandbox_server/src/map_json.cpp)
+target_include_directories(qa_simulation_suite PRIVATE sandbox_server/include cpp_backend/include)
+target_link_libraries(qa_simulation_suite PRIVATE sim_core Threads::Threads)
+sandbox_static_runtime(qa_simulation_suite)
+
+# The sandbox itself: simulation thread, browser protocol, page server.
+add_executable(traffic_sandbox
+    sandbox_server/src/main.cpp
+    sandbox_server/src/session.cpp
+    sandbox_server/src/encode.cpp
+    sandbox_server/src/map_json.cpp
+    sandbox_server/src/place.cpp
+    cpp_backend/src/server/WebSocketServer.cpp
+    cpp_backend/src/server/WebSocket.cpp
+)
+target_include_directories(traffic_sandbox PRIVATE sandbox_server/include cpp_backend/include)
+target_link_libraries(traffic_sandbox PRIVATE sim_core Threads::Threads)
+if(WIN32)
+    target_link_libraries(traffic_sandbox PRIVATE ws2_32 winmm)
+endif()
+sandbox_static_runtime(traffic_sandbox)

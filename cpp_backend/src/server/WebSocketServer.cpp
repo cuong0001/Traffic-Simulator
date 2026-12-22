@@ -46,17 +46,32 @@ constexpr socket_t kInvalidSocket = -1;
 void close_socket(socket_t s) { ::close(s); }
 #endif
 
-void send_all(socket_t fd, const std::string& data) {
+bool send_all(socket_t fd, const char* data, std::size_t size) {
     std::size_t sent = 0;
-    while (sent < data.size()) {
+    while (sent < size) {
 #ifdef _WIN32
-        const int n = ::send(fd, data.data() + sent, static_cast<int>(data.size() - sent), 0);
+        const int n = ::send(fd, data + sent, static_cast<int>(size - sent), 0);
 #else
-        const ssize_t n = ::send(fd, data.data() + sent, data.size() - sent, 0);
+        const ssize_t n = ::send(fd, data + sent, size - sent, MSG_NOSIGNAL);
 #endif
-        if (n <= 0) return;
+        if (n <= 0) return false;
         sent += static_cast<std::size_t>(n);
     }
+    return true;
+}
+
+void send_all(socket_t fd, const std::string& data) { send_all(fd, data.data(), data.size()); }
+
+void set_recv_timeout(socket_t fd, int ms) {  // 0 waits for ever
+#ifdef _WIN32
+    const DWORD timeout_ms = static_cast<DWORD>(ms);
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
+#else
+    timeval tv{};
+    tv.tv_sec = ms / 1000;
+    tv.tv_usec = (ms % 1000) * 1000;
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
 }
 
 void send_response(socket_t fd, const std::string& status, const std::string& content_type,
@@ -78,9 +93,13 @@ void send_response(socket_t fd, const std::string& status, const std::string& co
 }  // namespace
 
 HttpServer::HttpServer(int port, std::string document_root, ApiHandler api_handler)
+    : HttpServer(port, std::move(document_root), std::move(api_handler), Options{}) {}
+
+HttpServer::HttpServer(int port, std::string document_root, ApiHandler api_handler, Options options)
     : port_(port),
       document_root_(std::move(document_root)),
-      api_handler_(std::move(api_handler)) {}
+      api_handler_(std::move(api_handler)),
+      options_(std::move(options)) {}
 
 std::string HttpServer::url_decode(const std::string& in) {
     std::string out;
@@ -140,12 +159,18 @@ void HttpServer::run() {
         return;
     }
     const int enable = 1;
-    ::setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR,
+    int reuse = SO_REUSEADDR;
+#ifdef _WIN32
+    // On Windows SO_REUSEADDR lets two programs share a port, and the browser
+    // then reaches either one. The sandbox would rather be told it is taken.
+    if (options_.loopback_only) reuse = SO_EXCLUSIVEADDRUSE;
+#endif
+    ::setsockopt(server_fd, SOL_SOCKET, reuse,
                  reinterpret_cast<const char*>(&enable), sizeof(enable));
 
     sockaddr_in address{};
     address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_ANY);
+    address.sin_addr.s_addr = htonl(options_.loopback_only ? INADDR_LOOPBACK : INADDR_ANY);
     address.sin_port = htons(static_cast<uint16_t>(port_));
 
     if (::bind(server_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) < 0) {
@@ -159,8 +184,12 @@ void HttpServer::run() {
         return;
     }
 
-    std::cout << "  Urban Traffic Simulator running.\n"
-              << "  Open http://localhost:" << port_ << " in your browser.\n";
+    if (options_.ready) {
+        options_.ready();
+    } else {
+        std::cout << "  Urban Traffic Simulator running.\n"
+                  << "  Open http://localhost:" << port_ << " in your browser.\n";
+    }
 
     while (true) {
         const socket_t client_fd = ::accept(server_fd, nullptr, nullptr);
@@ -169,16 +198,7 @@ void HttpServer::run() {
         const int nodelay = 1;
         ::setsockopt(client_fd, IPPROTO_TCP, TCP_NODELAY,
                      reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
-#ifdef _WIN32
-        const DWORD timeout_ms = kRecvTimeoutMs;
-        ::setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO,
-                     reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
-#else
-        timeval tv{};
-        tv.tv_sec = kRecvTimeoutMs / 1000;
-        tv.tv_usec = (kRecvTimeoutMs % 1000) * 1000;
-        ::setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-#endif
+        set_recv_timeout(client_fd, kRecvTimeoutMs);
         std::thread([this, client_fd] {
             handle_client(static_cast<long long>(client_fd));
             close_socket(client_fd);
@@ -202,6 +222,43 @@ static std::string header_value(const std::string& head, const std::string& name
     if (b == std::string::npos) return "";
     const auto e = v.find_last_not_of(" \t");
     return v.substr(b, e - b + 1);
+}
+
+// A page on another web site can also open a socket to this machine. The browser
+// says where the page came from, and checking the Host as well stops a foreign
+// name that has been pointed at 127.0.0.1. Programs send no Origin.
+bool HttpServer::same_site(const std::string& head) const {
+    const std::string host = header_value(head, "host"), origin = header_value(head, "origin");
+    if (!origin.empty() && origin != "http://" + host) return false;
+    if (!options_.loopback_only) return true;
+    const std::string port = ":" + std::to_string(port_);
+    return host == "localhost" + port || host == "127.0.0.1" + port;
+}
+
+void HttpServer::serve_socket(long long client_handle, const std::string& head, std::string buffered) {
+    const socket_t fd = static_cast<socket_t>(client_handle);
+    const std::string key = header_value(head, "sec-websocket-key");
+    if (key.empty() || header_value(head, "sec-websocket-version") != "13") {
+        send_response(fd, "426 Upgrade Required", "text/plain", "this address speaks WebSocket", false);
+        return;
+    }
+    if (!same_site(head)) {
+        send_response(fd, "403 Forbidden", "text/plain", "forbidden", false);
+        return;
+    }
+    send_all(fd, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                 "Sec-WebSocket-Accept: " + WebSocket::accept_key(key) + "\r\n\r\n");
+    set_recv_timeout(fd, 0);
+
+    const auto ws = std::make_shared<WebSocket>(
+        [fd](const char* data, std::size_t n) { return send_all(fd, data, n); },
+        [fd](char* into, std::size_t n) { return static_cast<long>(::recv(fd, into, static_cast<int>(n), 0)); },
+        [fd] { ::shutdown(fd, 2); }, options_.largest_message);
+    std::thread writer([ws] { ws->write_loop(); });
+    options_.socket.opened(ws);
+    ws->read_loop(std::move(buffered), [&](std::string text) { options_.socket.message(ws, std::move(text)); });
+    options_.socket.closed(ws);
+    writer.join();
 }
 
 void HttpServer::handle_client(long long client_handle) {
@@ -280,6 +337,11 @@ void HttpServer::handle_client(long long client_handle) {
         const bool keep_alive = !client_wants_close && served + 1 < kMaxKeepAliveRequests &&
                                 version.find("1.1") != std::string::npos;
 
+        if (!options_.socket_path.empty() && path == options_.socket_path) {
+            serve_socket(client_handle, head, std::move(pending));
+            return;
+        }
+
         // ---- API ----
         if (path.rfind("/api/", 0) == 0) {
             try {
@@ -297,7 +359,7 @@ void HttpServer::handle_client(long long client_handle) {
         // The UI entry point lives in web_frontend/html/ and pulls assets from
         // ../css and ../js, so the document root is web_frontend and "/" serves
         // html/index.html.
-        if (path == "/") path = "/html/index.html";
+        if (path == "/") path = options_.index;
         if (path.find("..") != std::string::npos) {
             send_response(client_fd, "403 Forbidden", "text/plain", "forbidden", false);
             return;

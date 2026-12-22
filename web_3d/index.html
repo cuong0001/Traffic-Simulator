@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>3D Urban Traffic Sandbox</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='4' width='8' height='16' rx='2' fill='%2316181b'/><circle cx='8' cy='3.4' r='1.9' fill='%23ff4b3e'/><circle cx='8' cy='8' r='1.9' fill='%23ffc02e'/><circle cx='8' cy='12.6' r='1.9' fill='%233df08a'/></svg>">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <canvas id="view" aria-label="The city. Fly with W A S D, right drag to look."></canvas>
+  <div id="reticle" hidden></div>
+
+  <header id="top">
+    <div id="place">
+      <div id="scene">
+        <button id="scene-button" aria-haspopup="true" aria-expanded="false"><span id="scene-name">Loading</span><i class="chevron"></i></button>
+        <div id="scene-list" class="panel" hidden></div>
+      </div>
+      <button id="pick-button" title="Simulate any place on Earth, from OpenStreetMap"></button>
+      <div id="files" class="panel"></div>
+    </div>
+    <div id="numbers">
+      <dl id="kpis">
+        <div><dt>Vehicles</dt><dd id="k-count">0</dd></div>
+        <div><dt>FPS</dt><dd id="k-fps">0</dd></div>
+        <div><dt>Physics ms</dt><dd id="k-physics">0</dd></div>
+        <div id="k-overlap-box"><dt>Overlaps</dt><dd id="k-overlap">0</dd></div>
+      </dl>
+    </div>
+  </header>
+
+  <nav id="views" class="panel" aria-label="What is shown"></nav>
+  <section id="radar" aria-label="Mini-map"></section>
+
+  <aside id="side">
+    <section id="card" class="panel" hidden></section>
+    <section id="debug-card" class="panel" hidden></section>
+    <section id="conditions" class="panel"></section>
+  </aside>
+
+  <div id="over">
+    <div id="hint" role="status" aria-live="polite"></div>
+    <div id="choices" class="panel" hidden></div>
+  </div>
+  <footer id="bottom">
+    <div class="bar panel" id="time"></div>
+    <nav class="panel" id="tools" aria-label="Tools"></nav>
+    <p id="credit"></p>
+    <div class="bar panel" id="cameras"></div>
+  </footer>
+
+  <div id="banner">
+    <div id="missions" role="status"></div>
+    <div id="toasts" role="status" aria-live="polite"></div>
+  </div>
+  <section id="help" class="panel" hidden></section>
+  <section id="picker" hidden></section>
+  <div id="dropzone" hidden><p>Drop the map file to open it</p></div>
+  <div id="veil"><p id="veil-text">Building the city</p></div>
+
+  <script type="module" src="/main.js"></script>
+</body>
+</html>

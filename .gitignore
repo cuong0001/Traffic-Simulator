@@ -9,3 +9,4 @@ docs/
 suggested_code/
 .claude/
 .specify/
+node_modules/
