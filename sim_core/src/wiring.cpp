@@ -148,6 +148,46 @@ void set_stop_lines(Network& n, int j) {
     }
 }
 
+void clear_oncoming(Network& n) {
+    constexpr double kGraze = 0.6;   // m; more than this is a crossing, and somebody has to wait
+    constexpr double kTaper = 0.06;  // m to the side for every metre along
+    for (Edge& c : n.edges) {
+        if (!c.connector || n.edges[c.from].ring || n.edges[c.to].ring) continue;
+        const int steps = std::max(1, static_cast<int>(c.length()));
+        const double reach = c.length() / 2 + c.width;
+        const Vec2 middle = c.spine.eval(c.length() / 2, 0).p;
+        std::vector<double> cut[2] = {std::vector<double>(steps + 1, 0.0), std::vector<double>(steps + 1, 0.0)};  // left, right
+        for (const Edge& o : n.edges) {
+            const bool path = o.connector;
+            if (o.id == c.id || o.id == c.from || o.id == c.to || o.ring || (path && (o.junction != c.junction || o.from == c.from || o.to == c.to))) continue;
+            if ((o.spine.eval(o.length() / 2, 0).p - middle).norm() > reach + o.length() / 2 + o.width) continue;
+            std::vector<double> found[2] = {std::vector<double>(steps + 1, 0.0), std::vector<double>(steps + 1, 0.0)};
+            bool grazes = true;
+            for (int k = 0; k <= steps && grazes; ++k) {
+                const Pose p = c.spine.eval(c.length() * k / steps, 0);
+                const Pose q = o.spine.eval(o.spine.project(p.p).x, 0);
+                const Vec2 d = q.p - p.p;
+                const double over = (c.width + o.width) / 2 - d.norm();
+                if (over <= 0 || std::abs(d.dot(heading(q.yaw))) > 0.5 || std::abs(p.z - q.z) > 2) continue;
+                grazes = over <= kGraze && heading(p.yaw).dot(heading(q.yaw)) < -0.94;
+                // A street keeps its width; two paths share the loss.
+                found[d.dot(heading(p.yaw).right()) > 0][k] = path ? over / 2 : over;
+            }
+            if (grazes) for (int side : {0, 1}) for (int k = 0; k <= steps; ++k) cut[side][k] = std::max(cut[side][k], found[side][k]);
+        }
+        const double step = c.length() / steps;
+        double most = 0;
+        for (auto& side : cut) {
+            for (int k = 1; k <= steps; ++k) side[k] = std::max(side[k], side[k - 1] - kTaper * step);
+            for (int k = steps; k-- > 0;) side[k] = std::max(side[k], side[k + 1] - kTaper * step);
+            most += *std::max_element(side.begin(), side.end());
+        }
+        if (most < 0.02 || c.width - most < 2.6 * c.lanes) continue;
+        c.limits.clear();
+        for (int k = 0; k <= steps; ++k) c.limits.push_back({step * k, -c.width / 2 + cut[0][k], c.width / 2 - cut[1][k]});
+    }
+}
+
 bool plan_phases(const Network& n, int j, Signal& s) {
     const Junction& jn = n.junctions[j];
     const int count = static_cast<int>(jn.approaches.size());

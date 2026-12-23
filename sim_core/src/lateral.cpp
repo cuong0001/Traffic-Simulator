@@ -36,7 +36,27 @@ void World::gather_neighbours(int i, double back, double ahead, std::vector<Neig
                 out.push_back({a, on.d + off, on.hl, on.hw, 0, nv + static_cast<int>(k), true});
             }
     };
+    // Where a way out runs along with the ring, those on the other path are beside us too.
+    const auto add_fork = [&](int edge, double base, double off) {
+        const Edge& c = net.edges[edge];
+        if (!c.connector || net.edges[c.from].circle < 0) return;
+        const auto& links = net.edges[c.from].links;
+        for (const Link& own : links) {
+            if (own.to != edge) continue;
+            for (const Link& l : links) {
+                if (l.to == edge) continue;
+                const double together = std::min(c.along_ring, net.edges[l.to].along_ring);
+                for (int j : on_edge_[l.to]) {
+                    const Vehicle& w = vehicles_[j];
+                    const double a = base + w.s;
+                    if (j == i || w.s > together || a < -back || a > ahead) continue;
+                    out.push_back({a, w.d + off + l.offset - own.offset, w.road_hl(), w.road_hw(), w.v, j, w.immobile()});
+                }
+            }
+        }
+    };
     add_edge(v.edge, -v.s, 0);
+    if (v.s < net.edges[v.edge].along_ring) add_fork(v.edge, -v.s, 0);
     // Ribbons ahead on this vehicle's route
     int edge = v.edge, link = v.link;
     double base = net.edges[edge].length() - v.s, off = 0;
@@ -45,6 +65,7 @@ void World::gather_neighbours(int i, double back, double ahead, std::vector<Neig
         off += l.offset;
         edge = l.to;
         add_edge(edge, base, off);
+        add_fork(edge, base, off);
         base += net.edges[edge].length();
         link = v.dest >= 0 ? net.next_link(edge, v.dest, v.heavy()) : -1;
     }
@@ -142,6 +163,7 @@ void World::plan_lateral(int i) {
     int need_count = 0;
     int leaves_ring = -1, leaves_from = -1;  // the way out of a roundabout, and the street it starts from
     double to_ring = e.circle >= 0 ? 0 : 1e9, to_exit = 1e9;
+    if (e.connector && e.circle < 0 && v.s < e.along_ring) { leaves_ring = e.id; leaves_from = e.from; to_exit = 0; }
     const double to_end = std::max(0.0, e.length() - v.s - hl);
     {
         int edge = v.edge, link = v.link;
@@ -195,8 +217,18 @@ void World::plan_lateral(int i) {
         }
         return best;
     };
+    // Out of the junction first, into the lane for the next turn later: metres by
+    // which our tail would stay behind in the junction if we queued in this strip.
+    const double to_clear = !e.connector && e.start_junction >= 0 ? hl + 0.5 - v.s : 0.0;
+    const auto tail_left = [&](double d) {
+        double most = 0;
+        for (const Neighbour& n : nb)
+            if (n.a > 0 && n.v < 1.0 && std::abs(n.d - d) < n.hw + hw + side * 0.8) most = std::max(most, to_clear - std::max(0.0, n.a - n.hl - hl - sp.gap_long));
+        return most;
+    };
     const auto cost_of = [&](double d, double strip) {  // strip: the speed the strip allows, or 0
         double u = strip;
+        if (to_clear > 0) if (const double left_in = tail_left(d); left_in > 0) u -= 4.0 + 3.0 * left_in;
         if (!e.connector) {
             const double lane = std::floor((d + e.width / 2) / lw);
             const double c = -e.width / 2 + (std::clamp(lane, 0.0, e.lanes - 1.0) + 0.5) * lw;
@@ -273,7 +305,8 @@ void World::plan_lateral(int i) {
             if (n.solid || n.d < v.d + 0.3 || n.a + n.hl < -hl - 1.0 || n.a - n.hl > hl + 0.5) continue;
             Vehicle& w = vehicles_[n.body];
             const int l = w.dest >= 0 ? net.next_link(leaves_from, w.dest, w.heavy()) : -1;
-            if (l >= 0 && net.edges[net.edges[leaves_from].links[l].to].circle < 0) continue;  // leaves here too
+            const int by = net.edges[w.edge].connector && net.edges[w.edge].from == leaves_from ? w.edge : l >= 0 ? net.edges[leaves_from].links[l].to : -1;
+            if (by >= 0 && net.edges[by].along_ring < net.edges[leaves_ring].along_ring + 3) continue;  // leaves here too
             sort_out(v, w, n.a + n.hl < hl);
         }
 

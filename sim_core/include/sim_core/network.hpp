@@ -110,6 +110,8 @@ struct Edge {
     bool ring = false;    // part of a roundabout
     int circle = -1;      // which one: streets of the ring, and the paths that lead along it
     double ring_from = 0; // a path that enters a ring: from here on it is on it
+    double along_ring = 0; // a path that leaves a ring: up to here it runs beside those who stay on
+    double mouth = 0;      // and so many metres of the street beyond are still in their way
     bool yields = false;  // gives way where there are no lights
     double pull = 1;      // for an exit: its share of the destinations
 

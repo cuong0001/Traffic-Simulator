@@ -67,6 +67,17 @@
 - [X] T130 Arms, ring and side-by-side carriageways without overlaps in `sim_core/src/import.cpp` and `wiring.cpp`
 - [X] T131 `test_roundabout_no_gridlock` with the map in `tests/data/cong_hoa.json`
 
+## Phase 9: Shorter queues in the side streets
+
+**Independent Test**: `build/qa_simulation_suite side_streets`
+
+- [X] T132 Leaving a ring behind somebody instead of another lap, in `sim_core/src/circles.cpp` and `lateral.cpp`
+- [X] T133 Room in the street ahead and order of turns in `sim_core/src/junctions.cpp`
+- [X] T134 Early end of stand-offs in `sim_core/src/world.cpp` and `motion.cpp`
+- [X] T135 Junction paths clear of oncoming lanes in `sim_core/src/wiring.cpp`
+- [X] T136 `test_side_streets_get_their_turn`, which fails on the engine before this phase
+- [X] T137 A turn that is of no use is not asked for again at once, in `sim_core/src/junctions.cpp`; `test_turns_are_kept`
+
 ## Dependencies
 
 Phase 1 blocks everything. US2, US4 and US5 can be tried on the built-in scenarios without US1.

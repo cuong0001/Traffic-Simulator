@@ -123,8 +123,24 @@ void World::commit(int i) {
             v = old;
             // No room behind: ask whoever is there to make some, and keep trying.
             Vehicle* w = behind.body >= 0 && behind.body < static_cast<int>(vehicles_.size()) ? &vehicles_[behind.body] : nullptr;
-            if (edge_of_world || !w || w->immobile() || w->v > 0.3) v.reverse = 0;
+            const Edge* on = w ? &net.edges[w->edge] : nullptr;
+            const bool to_ring = on && !on->connector && on->circle < 0 && on->start_junction >= 0 && net.junctions[on->start_junction].circle >= 0 && w->s < w->half_length() + 2;  // nobody is pushed back onto a roundabout
+            if (edge_of_world || !w || w->immobile() || w->v > 0.3 || to_ring) v.reverse = 0;
             else if (w->reverse <= 0 && v.reverse > 0.5) w->reverse = v.reverse - 0.2;
+        } else if (e.connector && v.s < -1.0) {
+            // Out of the junction again, on the street it came from.
+            const Edge& from = net.edges[e.from];
+            for (std::size_t k = 0; k < from.links.size(); ++k) {
+                if (from.links[k].to != e.id) continue;
+                const double off = from.links[k].offset;
+                v.edge = from.id;
+                v.link = static_cast<int>(k);
+                v.s += from.length();
+                v.d_target += off;
+                v.merge_d += off;
+                settle(v, v.pose.p, v.pose.yaw);
+                break;
+            }
         }
         v.v = v.a = v.v_lat = v.yaw_rate = 0;
         return;

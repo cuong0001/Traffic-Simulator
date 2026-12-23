@@ -6,6 +6,7 @@ namespace sim {
 
 namespace {
 constexpr int kLongestQueue = 200;  // vehicles
+constexpr double kCrowd = 0.6;      // share of the usual time gap that will do at walking pace on a roundabout
 
 // Smallest coordinate along `u` of the part of a box inside the rectangle
 // [0, len] x [-half, half] of the frame (o, u). Returns 1e9 when they miss.
@@ -37,7 +38,11 @@ double clip_min_along(const Obb& b, Vec2 o, Vec2 u, double len, double half) {
 }  // namespace
 
 double World::headway(const Vehicle& v) const {
-    return v.spec->headway * (1.45 - 0.9 * settings.aggressiveness) * (1.15 - 0.3 * v.boldness) * (settings.rain ? 1.4 : 1.0);
+    // In the slow crowd on a roundabout people close up.
+    const Edge& e = net.edges[v.edge];
+    const bool crowd = e.circle >= 0 || (e.connector && net.junctions[e.junction].circle >= 0);
+    const double close = crowd ? lerp(kCrowd, 1.0, std::clamp((v.v - 5) / 5, 0.0, 1.0)) : 1.0;
+    return close * v.spec->headway * (1.45 - 0.9 * settings.aggressiveness) * (1.15 - 0.3 * v.boldness) * (settings.rain ? 1.4 : 1.0);
 }
 
 double World::cruise_speed(const Vehicle& v) const {
@@ -129,6 +134,9 @@ void World::perceive(int i) {
 
     const ClassSpec& sp = *v.spec;
     const bool assisted = v.assist > 0;
+    // Whoever has their tail in the junction behind moves up closer than usual.
+    const Edge& here = net.edges[v.edge];
+    const bool tail_out = !here.connector && here.circle < 0 && here.start_junction >= 0 && v.s < v.half_length() + 0.3;
     const double b = comfort_brake(v);
     double v0 = cruise_speed(v);
     // Slow down to be passed, unless the road is too narrow for that: then drive on.
@@ -195,6 +203,7 @@ void World::perceive(int i) {
                 t.kind = ThreatKind::Vehicle;
                 t.id = w.id;
                 t.speed = w.v * w.obb.u.dot(st.u);
+                if (tail_out) gap_min = std::min(gap_min, 0.6);
                 // Leave room to pull out and round something that will not move.
                 if (w.immobile()) {
                     gap_min += std::min(4.5, 0.9 * sp.length);
@@ -329,7 +338,7 @@ void World::perceive(int i) {
             break;
         case ThreatKind::Yield: {  // at a roundabout, or in the queue for one: until it is our turn
             const Edge &at = net.edges[v.edge], &path = at.connector || v.link < 0 ? at : net.edges[at.links[v.link].to];
-            if (at.connector && entering(at)) v.waiting_for = whom;
+            if (at.connector) v.waiting_for = whom;
             // Unless they wait for us in turn: standing in their way is no courtesy.
             v.lawful_wait = (entering(path) && !in_a_circle(v)) || (path.connector && !at.connector && v.exit_blocked && joins_queue(path));
             break;

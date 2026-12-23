@@ -24,6 +24,10 @@ void set_priorities(Network& n, int j);
 // the path of a turning vehicle. Call when all paths are known.
 void set_stop_lines(Network& n, int j);
 
+// Narrows the paths that graze oncoming traffic, so that two who meet there on
+// the inside lanes can pass each other. Call when all paths are known.
+void clear_oncoming(Network& n);
+
 // Phases from the conflict table: approaches that do not cross each other share
 // a green, and left turns give way within it. False when nothing conflicts, so
 // lights would be pointless. Needs the conflicts to be known.

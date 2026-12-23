@@ -11,7 +11,8 @@
 //   3. Entering takes a gap in the strip that is needed, not the whole ring, and
 //      whoever has waited for long makes do with a smaller one.
 //   4. Whoever cannot get out, because the exit is full or somebody is alongside,
-//      goes round again instead of stopping. There is always a legal move.
+//      goes round again instead of stopping. There is always a legal move. Before
+//      that, a few seconds of easing off may be enough to slip in behind.
 //      If it is the street beyond that is jammed, another way out will do.
 //   5. Nobody enters a stretch that others cross unless they can leave it again.
 //      The same goes for the junction before: a queue for the ring never stands in
@@ -25,6 +26,8 @@ constexpr double kFull = 0.28;      // share of the ring's area that may be take
 constexpr double kBack = 1.4;       // m short of the ring to wait, so that nobody has to swerve
 constexpr double kNextInLine = 6;   // s of waiting after which the next free places are kept for you
 constexpr int kOtherWay = 2;        // times in front of a jammed exit after which another one will do
+constexpr double kLinger = 3;       // s to hold back at the way out for somebody who is moving off
+constexpr double kSettle = 8;       // m side by side in which two can still agree on who goes first
 constexpr double kPatience = 15;    // s of waiting over which the gap that will do gets smaller
 
 // m2 of ring that a vehicle takes up.
@@ -75,6 +78,36 @@ void Network::find_circles() {
         e.ring_from = e.length();
         for (const Conflict& k : e.conflicts) if (edges[edges[k.other].from].circle >= 0) e.ring_from = std::min(e.ring_from, k.s0);
     }
+    // And how far somebody who leaves has company from those who go on round.
+    for (Edge& e : edges) {
+        e.along_ring = e.circle >= 0 ? 1e9 : 0;
+        if (!e.connector || e.circle >= 0 || edges[e.from].circle < 0) continue;
+        const auto offset_to = [&](int c) { for (const Link& l : edges[e.from].links) if (l.to == c) return l.offset; return 0.0; };
+        for (const Link& l : edges[e.from].links) {
+            const Edge& on = edges[l.to];
+            if (on.circle < 0) continue;
+            const double apart = offset_to(e.id) - l.offset;
+            double s = 0;
+            for (; s < std::min(e.length(), on.length()); s += 1) {
+                const Frame r = on.spine.frame(s, 0);
+                if (std::abs((e.spine.frame(s, 0).p - r.p).dot(r.u.right()) - apart) > 1.0) break;
+            }
+            e.along_ring = s;
+        }
+        // A street that turns off at a slant begins beside the ring, not behind it.
+        const Edge& out = edges[e.to];
+        e.mouth = 0;
+        const auto on_ring = [&](Vec2 p) {
+            for (const Edge& r : edges) {
+                if (r.circle != edges[e.from].circle) continue;
+                const Vec2 at = r.spine.project(p);
+                if (std::abs(at.y) < r.width / 2 - 0.3 && (r.spine.frame(at.x, at.y).p - p).norm() < 0.5) return true;
+            }
+            return false;
+        };
+        for (double s = std::min(10.0, out.length() / 2); s > 0 && e.mouth == 0; s -= 0.5)
+            for (double d : {-out.width / 2 + 0.5, out.width / 2 - 0.5}) if (on_ring(out.spine.frame(s, d).p)) e.mouth = s;
+    }
 }
 
 void World::update_circles() {
@@ -85,8 +118,9 @@ void World::update_circles() {
         const int path = e.connector ? e.id : v.grant;
         const int c = e.circle >= 0 ? e.circle : (path >= 0 && entering(net.edges[path]) ? net.junctions[net.edges[path].junction].circle : -1);
         if (c >= 0) taken_[c] += place_for(v);
-        if (e.circle >= 0) v.wait = 0;
-        else if (!e.connector) v.missed = 0;
+        if (e.circle >= 0) v.wait = v.stood = v.at_edge = 0;
+        else { v.lingered = 0; if (!e.connector) v.missed = 0; }
+        v.lets_pass = false;
     }
 }
 
@@ -111,23 +145,7 @@ bool World::entering(const Edge& c) const {
 }
 
 // Is there room for vehicle i in the street that this path leads to?
-bool World::room_beyond(int i, const Edge& c) const {
-    const Vehicle& v = vehicles_[i];
-    const double exit_d = -c.links[0].offset;
-    double room = 1e9;
-    for (int j : on_edge_[c.to]) {
-        const Vehicle& w = vehicles_[j];
-        if (j == i || w.s > 32 || w.v > 2.0 || std::abs(w.d - exit_d) > w.half_width() + c.width / 2 - 0.3) continue;
-        room = std::min(room, w.s - w.half_length());
-    }
-    if (room > 1e8) return true;
-    double queued = 0;  // others on their way there
-    for (int o : net.junctions[c.junction].connectors)
-        if (net.edges[o].to == c.to)
-            for (const Occupant& q : occupants_[o])
-                if (q.veh != i && q.s < net.edges[o].length()) queued += (vehicles_[q.veh].spec->length + 1.0) * vehicles_[q.veh].spec->width / 1.8;
-    return room - queued * 1.8 / std::max(1.8, c.width) > v.spec->length + 1.0;
-}
+bool World::room_beyond(int i, const Edge& c) const { return room_in(i, c) >= needs(vehicles_[i]); }
 
 // Does this path lead into a street where vehicles queue for a ring?
 bool World::joins_queue(const Edge& c) const {
@@ -171,7 +189,9 @@ bool World::exit_crossed(int i, const Edge& c, double dist) const {
             const double nose = q.s + w.half_length();
             const bool started = nose > o.ring_from - 0.2 || (nose > o.ring_from - kBack - 0.5 && w.v > 0.3 && w.threat.kind != ThreatKind::Yield);
             if (!started || q.s - w.half_length() > k.o1) continue;
-            if ((k.o1 - q.s + w.half_length()) / std::max(w.v, 0.5) > (dist + k.s0) / std::max(v.v, 1.0)) return true;
+            // With some way to go yet, easing off does it.
+            const double left = k.o1 - q.s + w.half_length(), clear = w.v > 0.5 ? time_to(left, w.v, w.spec->a_max * 0.5, connector_speed(w, o)) : left / 0.5;
+            if (clear > (dist + k.s0) / std::clamp(v.v, 1.0, 3.0)) return true;
         }
     }
     return false;
@@ -203,13 +223,22 @@ void World::go_round(int i) {
             sort_out(v, w, w.edge == v.edge && w.s + w.half_length() < v.s + v.half_length());
         }
         if (off > 0.7 && v.missed) v.match_speed = std::min(v.match_speed, 4.0);  // this time without fail
-        const bool out = off <= 0.7 && net.enterable(to) && beside < 0 && !exit_crossed(i, c, dist) && (v.siren || room_beyond(i, c));
+        const bool possible = net.enterable(to) && (v.siren || room_beyond(i, c)), lined_up = off <= 0.7, crossed = exit_crossed(i, c, dist);
+        const bool out = possible && lined_up && (beside < 0 || c.along_ring > kSettle) && !crossed;
         if (!out) {
             v.grant = -1;
+            // Those in the way are moving on: slip in behind them. But not for
+            // long, or the ring would come to a stand.
+            if (possible && off <= 1.5 && v.lingered < kLinger && (beside < 0 || vehicles_[beside].v > 0.5)) {
+                v.lets_pass = true;
+                if (v.v < 1.5) v.lingered += kDt;
+                if (dist > 0.05) return;
+            }
             if (!last_chance) return;
             for (std::size_t k = 0; k < e.links.size(); ++k)
                 if (net.edges[e.links[k].to].circle >= 0 && net.enterable(e.links[k].to)) {
                     v.link = static_cast<int>(k);
+                    v.lingered = 0;
                     ++v.missed;
                     ++stats_.laps;
                     if (v.missed >= kOtherWay && v.after < 0 && !v.rescue() && !room_beyond(i, c)) other_way_out(v, net.edges[e.links[k].to].to, c.to);
@@ -229,7 +258,7 @@ uint32_t World::gap_blocked_by(int i, const Edge& c, const Conflict& k, double f
     const Edge &o = net.edges[k.other], &from = net.edges[o.from];
     const double push = v.siren ? 1.0 : std::clamp((v.wait - 1.0) / kPatience, 0.0, 1.0);
     const double nerve = 1.3 - 0.6 * settings.aggressiveness;
-    const double headway = v.spec->headway * nerve * lerp(0.6, 0.15, push), least = nerve * lerp(1.0, 0.4, push), brake = lerp(2.2, 3.5, push);
+    const double headway = v.spec->headway * nerve * lerp(0.6, 0.3, push), least = nerve * lerp(1.0, 0.4, push), brake = lerp(2.2, 2.5, push);
     const double a = v.spec->a_max * 0.75, vt = connector_speed(v, c);
     const double t_in = time_to(k.s0 - front, v.v, a, vt), v_in = speed_after(k.s0 - front, v.v, a, vt);
     // Paths that end at the same place, or that cross at a slant: for a while both

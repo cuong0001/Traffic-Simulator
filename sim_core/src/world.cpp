@@ -5,6 +5,7 @@ namespace sim {
 namespace {
 constexpr double kSpawnBuffer = 0.35;  // m of clear air required around a new body
 constexpr double kStuckAfter = 15.0;   // s
+constexpr double kFaceToFace = 2.5;    // s after which one of two who stand in each other's way backs off
 constexpr double kAfterYou = 6.0;      // s that whoever has backed off waits for the other
 constexpr double kOverlapTolerance = 1e-3;
 
@@ -426,10 +427,11 @@ void World::watchdogs() {
         if (v.wedged > 1.5 + v.boldness) {
             v.wedged = 0;
             ++stats_.assists;
-            // The smaller of the two gives way; if that did not help, the other.
+            // The smaller of the two gives way; if that did not help, the other. (Twice each:
+            // someone caught between two neighbours touches them in turn.)
             Vehicle* w = nullptr;
             for (Vehicle& q : vehicles_) if (q.id == v.touching) w = &q;
-            const bool other = w && !w->immobile() && w->v < 0.3 && w->reverse <= 0 && (w->spec->length < v.spec->length) != (v.wedge_count % 2 == 1);
+            const bool other = w && !w->immobile() && w->v < 0.3 && w->reverse <= 0 && (w->spec->length < v.spec->length) != (v.wedge_count / 2 % 2 == 1);
             Vehicle& back = other ? *w : v;
             back.reverse = 2.4;
             if (w && !w->immobile()) {
@@ -456,17 +458,29 @@ void World::watchdogs() {
         // a wedge covers less than this, so it does not count.)
         if (v.stuck_time <= kDt) v.stuck_at = v.pose.p;
         else if ((v.pose.p - v.stuck_at).norm() > 2.0) v.stuck_time = 0;
-        if (v.stuck_time > kStuckAfter && v.assist <= 0 && heads_queue(v)) {
-            const int b = v.threat.body;
-            Vehicle* w = v.threat.kind == ThreatKind::Vehicle && b >= 0 && b < n ? &vehicles_[b] : nullptr;
+        const int b = v.threat.body;
+        Vehicle* w = v.threat.kind == ThreatKind::Vehicle && b >= 0 && b < n ? &vehicles_[b] : nullptr;
+        // Two who stand in each other's way see that at once. It will not get better by itself.
+        // The same goes for somebody who gives way to those behind us, right in our path.
+        const bool close = v.threat.gap < std::max(1.5, v.spec->gap_long + 0.3);
+        const auto face_to_face = [&] {
+            if (!w || w->edge == v.edge || w->v > 0.1 || !close || w->reverse > 0 || w->after_you > 0 || v.after_you > 0) return false;
+            return w->threat.kind == ThreatKind::Vehicle ? w->threat.id == v.id : w->threat.kind == ThreatKind::Yield && in_a_circle(v);
+        };
+        if (v.assist <= 0 && ((v.stuck_time > kStuckAfter && heads_queue(v)) || (v.stuck_time > kFaceToFace && face_to_face()))) {
             if (w && !w->immobile() && w->v < 0.3 && sweeps_past(v, *w)) {
                 // They stand at their line, a little too far out for our turn: they roll back, we squeeze by.
                 w->reverse = 4.0;
                 v.assist = 6.0;
-            } else if (w && w->edge != v.edge && v.threat.gap < 1.5 && ((w->threat.kind == ThreatKind::Vehicle && w->threat.id == v.id) || (w->threat.kind == ThreatKind::Yield && in_a_circle(v)))) {
+            } else if (w && w->edge != v.edge && close && ((w->threat.kind == ThreatKind::Vehicle && w->threat.id == v.id) || (w->threat.kind == ThreatKind::Yield && in_a_circle(v)))) {
                 // Nose to nose across a junction, each waiting for the other: whoever is
                 // less far into it backs out, and the other one is helped through.
-                const auto into = [&](const Vehicle& q) { return net.edges[q.edge].connector ? q.s : q.s - net.edges[q.edge].length(); };
+                const auto into = [&](const Vehicle& q) {
+                    const Edge& on = net.edges[q.edge];
+                    if (on.connector) return q.s;
+                    if (on.start_junction < 0 && q.s < q.spec->length + 2) return 1000 + q.s;  // just came onto the map: no room to back out
+                    return q.s < q.half_length() && on.start_junction >= 0 ? 1000 + q.s : q.s - on.length();  // all but through
+                };
                 Vehicle& back = into(v) < into(*w) ? v : *w;
                 Vehicle& on = &back == &v ? *w : v;
                 back.reverse = 3.0;
@@ -495,7 +509,7 @@ void World::watchdogs() {
                     if (solid && v.threat.gap < std::max(3.0, 0.5 * v.spec->length)) v.reverse = 3.0;  // too close to steer round it
                 }
             }
-            v.stuck_time -= 5.0;
+            v.stuck_time = std::max(0.0, v.stuck_time - 5.0);
             ++stats_.assists;
         }
 

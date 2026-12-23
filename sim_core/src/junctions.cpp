@@ -25,7 +25,12 @@ double travel_time(double dist, double v, double a, double vmax) {
 }
 constexpr double kStarved = 15.0;    // s at the line after which others hold back for you
 constexpr double kSwapTurns = 4.0;    // s in each other's way
+constexpr double kAskAgain = 1.0;    // s before somebody whose turn was of no use asks for another
 constexpr double kStopAhead = 0.25;  // m of slack when checking "is it past the line"
+constexpr double kLongQueue = 30.0;  // s of standing in a queue that everybody has to put up with
+constexpr double kStands = 1.0;      // m/s below which somebody is standing, or about to
+constexpr double kEdge = 30.0;       // s at the edge of a ring after which smaller gaps will do
+constexpr double kBrief = 40.0;      // m of street between two junctions below which whoever drives in may have to stop in it
 }  // namespace
 
 double World::connector_speed(const Vehicle& v, const Edge& c) const {
@@ -40,6 +45,9 @@ void World::update_junctions() {
         const Edge& e = net.edges[v.edge];
         if (e.connector) {
             occupants_[e.id].push_back({i, v.s});
+            // At the edge of a ring nobody pushes in at first, or those who go round
+            // would have to brake all the time. But nobody waits there for ever.
+            if (v.v < kStands && entering(e) && v.s + v.half_length() < e.ring_from && (v.at_edge += kDt) > kEdge) v.wait += kDt;
             continue;
         }
         if (v.grant >= 0) {
@@ -52,6 +60,7 @@ void World::update_junctions() {
                 v.grant = -1;
             }
         }
+        if (v.v < kStands && e.circle < 0) v.stood += kDt;
         if (v.grant < 0 && v.link >= 0 && e.end_junction >= 0) {
             const int c = e.links[v.link].to;
             if (net.edges[c].connector) approaching_[c].push_back(i);
@@ -87,6 +96,69 @@ int World::hooked_by(int i, int cid, double dist) const {
     return -1;
 }
 
+// A street so short that a few vehicles fill it from one junction to the next.
+bool World::brief(const Edge& street) const { return street.end_junction >= 0 && street.length() < kBrief; }
+
+// Where across the street at its end path c brings v out.
+double World::arrives(const Vehicle& v, const Edge& c) const {
+    double d = v.d;
+    if (v.edge == c.to) return d;
+    if (v.edge == c.from) for (const Link& l : net.edges[c.from].links) if (l.to == c.id) d -= l.offset;
+    const double room = std::max(0.0, c.width / 2 - v.half_width() - 0.1);
+    return std::clamp(d, -room, room) - c.links[0].offset;
+}
+
+// Metres of street v takes up in a queue: anything less, and its tail stays in the junction.
+double World::needs(const Vehicle& v) const { return v.spec->length + v.spec->gap_long * (1.3 - 0.6 * settings.aggressiveness) + 0.3; }
+
+// Metres left for vehicle i in the street that path c leads to once everybody
+// ahead of it has closed up: behind the first one that stands, or at the far end.
+// That somebody is moving now does not mean he will be gone, the next light may be
+// red. Counts the strip where it will arrive, and those who are on their way there
+// already. 1e9: nobody is in the way. `whom`: somebody whose turn it is and who
+// waits for us to go.
+double World::room_in(int i, const Edge& c, uint32_t* whom) const {
+    const Vehicle& v = vehicles_[i];
+    const Edge& out = net.edges[c.to];
+    const double at = arrives(v, c), half = v.half_width() + (v.spec->length > 7 ? 1.2 : 0.5);  // long vehicles swing wide
+    const double across = std::min(2 * half, out.width);  // no two cars side by side in one lane
+    const auto takes = [&](const Vehicle& w) { return (w.spec->length + w.spec->gap_long) * std::min(1.0, (w.spec->width + 0.6) / across); };
+    const auto held = [&](const Vehicle& w) {
+        if (w.threat.kind != ThreatKind::Vehicle || w.threat.body < 0 || w.threat.body >= static_cast<int>(vehicles_.size())) return false;
+        const Vehicle& u = vehicles_[w.threat.body];
+        return u.id == w.threat.id && u.v < kStands;
+    };
+    // Whoever has been let through at the far end is as good as gone, unless somebody
+    // stands in the way there. Not so in a short street with a light at the end: the
+    // next amber may take that turn back.
+    // (Coming off a ring that would be too careful.)
+    const bool strict = brief(out) && net.junctions[out.end_junction].signal >= 0 && net.edges[c.from].circle < 0;
+    double stander = 1e9;  // where the first one that stands is
+    for (int j : on_edge_[out.id]) {
+        const Vehicle& w = vehicles_[j];
+        if (j != i && w.v < kStands && std::abs(w.d - at) <= half + w.half_width()) stander = std::min(stander, w.s);
+    }
+    double room = out.end_junction >= 0 ? out.length() : 1e9, taken = 0;
+    for (int j : on_edge_[out.id]) {
+        const Vehicle& w = vehicles_[j];
+        if (j == i || w.s > stander || std::abs(w.d - at) > half + w.half_width()) continue;
+        if (w.v < kStands) { room = std::min(room, w.s - w.half_length()); continue; }
+        if (w.grant >= 0 && net.edges[w.grant].from == out.id && !strict && !held(w)) continue;  // let through at the far end
+        taken += takes(w);
+    }
+    for (int o : net.junctions[c.junction].connectors) {
+        const Edge& p = net.edges[o];
+        if (p.to != c.to) continue;
+        for (const Occupant& q : occupants_[o]) {
+            const Vehicle& w = vehicles_[q.veh];
+            if (q.veh == i || q.s >= p.length() || std::abs(arrives(w, p) - at) > half + w.half_width()) continue;
+            if (whom && w.v < 0.3 && w.threat.kind == ThreatKind::Vehicle && w.threat.id == v.id) *whom = w.id;
+            taken += takes(w);
+        }
+    }
+    return stander > 1e8 && taken == 0 ? 1e9 : room - taken - c.mouth;
+}
+
 bool World::may_enter(int i, int cid, double dist) {
     Vehicle& v = vehicles_[i];
     const Edge& c = net.edges[cid];
@@ -100,28 +172,16 @@ bool World::may_enter(int i, int cid, double dist) {
     if (v.wait < 8 && !v.siren && !v.in_the_way)
         if (const int w = hooked_by(i, cid, dist); w >= 0) { v.waiting_for = vehicles_[w].id; return false; }
 
-    // ---- room to leave. Moving traffic will have moved on by then.
-    {
-        const Edge& out = net.edges[c.to];
-        const double exit_d = -c.links[0].offset;
-        double room = 1e9;
-        const auto in_strip = [&](double d, double hw) { return std::abs(d - exit_d) < hw + c.width / 2 - 0.3; };
-        for (int j : on_edge_[out.id]) {
-            const Vehicle& w = vehicles_[j];
-            if (w.s > 32 || w.v > 2.5 || !in_strip(w.d, w.half_width())) continue;
-            if (c.width > 5 && w.spec->width < 1 && v.cls != VehicleClass::Bus) continue;  // one scooter does not fill two lanes
-            room = std::min(room, w.s - w.half_length());
-        }
-        if (room < 1e8) {
-            const double lanes = std::max(1.0, std::floor(c.width / 3.2));
-            double queued = 0;
-            for (int o : net.junctions[c.junction].connectors) {
-                if (net.edges[o].to != c.to) continue;
-                for (const Occupant& q : occupants_[o])
-                    if (q.veh != i && q.s < net.edges[o].length()) queued += (vehicles_[q.veh].spec->length + 1.0) * vehicles_[q.veh].spec->width / 1.8;
-            }
-            if (room - queued / lanes < v.spec->length + 1.0) { v.exit_blocked = true; return v.assist > 0 && room > 1.0 && !joins_queue(c); }
-        }
+    // ---- room to leave
+    // Whoever has waited longest gets the next room there is, be it a bus that
+    // needs more of it than the others.
+    const double room = room_in(i, c, &v.waiting_for);
+    if (!v.siren && !v.in_the_way)
+        for (const Place& p : promised_)
+            if (p.street == c.to && std::abs(p.d - arrives(v, c)) < p.half + v.half_width()) { v.exit_blocked = true; return false; }
+    if (room < needs(v)) {
+        v.exit_blocked = true;
+        return v.assist > 0 && room > 1.0 && !joins_queue(c) && !brief(net.edges[c.to]);
     }
 
     for (const Conflict& k : c.conflicts) {
@@ -180,8 +240,12 @@ void World::request_grants() {
     // the two swap turns.
     for (Vehicle& v : vehicles_) {
         if (v.grant < 0 || v.v > 0.3 || v.stuck_time < kSwapTurns || net.edges[v.edge].connector || v.threat.kind != ThreatKind::Vehicle) continue;
-        const Vehicle& w = vehicles_[v.threat.body];
-        if (w.grant < 0 && w.v < 0.3 && w.waiting_for == v.id && net.edges[w.edge].end_junction == net.edges[v.edge].end_junction) v.grant = -1;
+        Vehicle& w = vehicles_[v.threat.body];
+        const int j = net.edges[v.edge].end_junction;
+        if (w.grant >= 0 || w.v > 0.3 || net.edges[w.edge].end_junction != j) continue;
+        if (w.waiting_for == v.id) v.grant = -1;
+        // Somebody at the line of another approach, where our path cuts close: he goes first.
+        if (w.edge != v.edge && net.junctions[j].signal < 0) { v.grant = -1; w.in_the_way = true; }
     }
     for (int i = 0; i < static_cast<int>(vehicles_.size()); ++i) {
         Vehicle& v = vehicles_[i];
@@ -197,17 +261,30 @@ void World::request_grants() {
 
         // Behind someone who has not been let in, a grant would be useless to us
         // and would hold up everybody it conflicts with.
-        bool stuck_behind = false;
+        Vehicle* ahead = nullptr;
         if (v.threat.kind == ThreatKind::Vehicle && v.threat.gap < dist && v.v < 3.0) {
             Vehicle* w = v.threat.body >= 0 && v.threat.body < static_cast<int>(vehicles_.size()) ? &vehicles_[v.threat.body] : nullptr;
-            stuck_behind = w && w->id == v.threat.id && w->edge == v.edge && w->grant < 0 && w->v < 1.0;
+            if (w && w->id == v.threat.id && w->edge == v.edge && w->grant < 0 && w->v < 1.0) {
+                ahead = w;
+                v.behind = w->id;
+                v.ask_again = time_ + kAskAgain;
+            }
         }
+        // Without a grant it is the line that stops us and no longer whoever stands
+        // beyond it. Asking again at once would take the turn from everybody else
+        // every other tick.
+        if (!ahead && v.behind) {
+            if (time_ < v.ask_again)
+                for (int j : on_edge_[e.id])
+                    if (vehicles_[j].id == v.behind && vehicles_[j].grant < 0 && vehicles_[j].v < 1.0) ahead = &vehicles_[j];
+            if (!ahead) v.behind = 0;
+        }
+        const bool stuck_behind = ahead != nullptr;
         if (stuck_behind) {
             v.grant = -1;
             // A rider who filters to the front speaks for the queue behind, or
             // each new one would start the approach's waiting time from zero.
-            Vehicle& w = vehicles_[v.threat.body];
-            if (w.link == v.link) w.wait = std::max(w.wait, v.wait);
+            if (ahead->link == v.link) ahead->wait = std::max(ahead->wait, v.wait);
         }
 
         if (v.grant >= 0) {
@@ -223,7 +300,11 @@ void World::request_grants() {
         if (!net.enterable(cid)) continue;  // closed or forbidden since it was chosen
         const double back = e.length() - e.stop_line;  // how far before the junction the line is
         const double ask = v.v * v.v / (2 * comfort_brake(v)) * 1.15 + v.v * 0.8 + std::max(9.0, back + 3.0);
-        if (dist < ask && !stuck_behind) req.push_back({i, v.in_the_way ? 1 << 20 : static_cast<int>(v.wait * 2), dist});
+        // Without lights, whoever has queued for long goes first, not whoever has been
+        // at the front for longest. At a light that would put those who turn left
+        // before the oncoming traffic they have to let by.
+        const double waited = v.wait + (sig < 0 ? std::max(0.0, v.stood - kLongQueue) : 0.0);
+        if (dist < ask && !stuck_behind) req.push_back({i, v.in_the_way ? 1 << 20 : static_cast<int>(waited * 2), dist});
         if (v.v < 1.0 && dist < std::max(15.0, back + 8.0)) v.wait += kDt;
     }
     std::sort(req.begin(), req.end(), [](const Request& a, const Request& b) {
@@ -231,6 +312,7 @@ void World::request_grants() {
         return a.dist != b.dist ? a.dist < b.dist : a.i < b.i;
     });
     reserved_.clear();
+    promised_.clear();
     for (const Request& r : req) {
         Vehicle& v = vehicles_[r.i];
         const Edge& e = net.edges[v.edge];
@@ -258,7 +340,10 @@ void World::request_grants() {
         if (give_way && !v.in_the_way) continue;
         const bool ring = entering(c);
         if (!(ring ? may_join(r.i, cid, r.dist) : may_enter(r.i, cid, r.dist))) {
-            if (v.wait > kStarved && !v.exit_blocked && !ring) reserved_.push_back(cid);
+            if (v.wait > kStarved && !ring) {
+                if (!v.exit_blocked) reserved_.push_back(cid);
+                else promised_.push_back({c.to, arrives(v, c), v.half_width()});
+            }
             continue;
         }
         v.grant = cid;
@@ -284,7 +369,7 @@ double World::junction_stop_gap(const Vehicle& v, bool& stop, ThreatKind& kind) 
     kind = ThreatKind::Yield;
     const int sig = net.junctions[c.junction].signal;
     if (sig >= 0 && c.signal_group >= 0 && net.signals[sig].light(c.signal_group) != Light::Green) kind = ThreatKind::Signal;
-    else if (e.circle >= 0 && std::any_of(e.links.begin(), e.links.end(), [&](const Link& l) { return net.edges[l.to].circle >= 0; })) stop = false;  // the ring does not wait
+    else if (e.circle >= 0 && !v.lets_pass && std::any_of(e.links.begin(), e.links.end(), [&](const Link& l) { return net.edges[l.to].circle >= 0; })) stop = false;  // the ring does not wait
     if (!stop) return 1e9;
     return line - front;
 }
@@ -310,7 +395,10 @@ double World::box_yield_gap(int i, uint32_t* whom) const {
             if (w.grant_seq >= v.grant_seq || w.immobile()) continue;
             if (q.s - w.half_length() > k.o1 + 0.2) continue;
             const double w_out = travel_time(k.o1 - q.s + w.half_length(), std::max(w.v, 0.4), w.spec->a_max * 0.5, 9);
-            if (t_in < w_out + 0.3) best = std::min(best, std::max(0.0, k.s0 - front - 0.7));
+            const double hold = std::max(0.0, k.s0 - front - 0.7);
+            if (t_in >= w_out + 0.3 || hold >= best) continue;
+            best = hold;
+            if (whom) *whom = w.id;
         }
     }
     return best;

@@ -171,6 +171,7 @@ it('locks the mouse on V and lets go on V', async () => {
   await page.mouse.click(720, 300);
   await page.keyboard.press('v');
   await until('document.pointerLockElement', 'pointer lock');
+  await until("!document.getElementById('reticle').hidden", 'the reticle');  // the page hears of the lock a frame later
   assert.ok(await page.locator('#reticle').isVisible());
   const a = await eye();
   await page.mouse.move(820, 300, { steps: 4 });

@@ -870,6 +870,7 @@ private:
             if (j.roundabout) ++rep_.roundabouts;
         }
         for (const Junction& j : n_.junctions) if (kind_[cluster_of_[j.id]] != Loop) set_stop_lines(n_, j.id);
+        clear_oncoming(n_);
     }
 
     // Round a dead end: a little right, a wide left, a little right.

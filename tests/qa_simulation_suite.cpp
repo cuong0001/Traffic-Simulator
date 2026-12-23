@@ -725,6 +725,135 @@ Result roundabout_no_gridlock() {
     return all;
 }
 
+// The same roundabout from the side streets' point of view. With more traffic than
+// it can take there are queues, but they keep moving on: nobody is forgotten, and
+// nobody stands in the way of others who stand in his.
+Result side_streets_get_their_turn() {
+    Result all;
+    // Lanes of oncoming traffic lie beside each other, not on top of each other.
+    int grazes = 0;
+    {
+        Scenario sc = load_place("tests/data/cong_hoa.json", 1);
+        const Network& n = sc.world->net;
+        for (const Edge& c : n.edges) {
+            if (!c.connector || c.circle >= 0 || n.edges[c.from].ring || n.edges[c.to].ring) continue;
+            for (const Edge& o : n.edges) {
+                if (o.connector || o.ring || o.id == c.from || o.id == c.to) continue;
+                double worst = 0;
+                bool alongside = true;
+                for (double s = 0; s <= c.length() && alongside; s += 1.0) {
+                    const Pose p = c.spine.eval(s, 0);
+                    const double x = o.spine.project(p.p).x;
+                    const Pose q = o.spine.eval(x, 0);
+                    const Vec2 d = q.p - p.p;
+                    const double over = (c.width + o.width) / 2 - d.norm();
+                    if (over <= 0 || std::abs(d.dot(heading(q.yaw))) > 0.5 || std::abs(p.z - q.z) > 2) continue;
+                    // Coming the other way, and not across.
+                    alongside = over <= 0.6 && heading(p.yaw).dot(heading(q.yaw)) < -0.94;
+                    double l0, h0, l1, h1;
+                    c.bounds(s, l0, h0);
+                    o.bounds(x, l1, h1);
+                    const double side = d.dot(heading(p.yaw).right());
+                    worst = std::max(worst, side < 0 ? side - l0 - l1 : h0 + h1 - side);
+                }
+                if (alongside && worst > 0.05) ++grazes;
+            }
+        }
+    }
+    all.ok = grazes == 0;
+    char b[300];
+    FORMAT(b, "paths that lie over oncoming lanes: %d", grazes);
+    all.detail = b;
+
+    struct Run { Drive d; std::vector<double> waits; double on_ring = 0; };
+    const auto run = [](const char* mix, double demand, uint64_t seed) {
+        Scenario sc = load_place("tests/data/cong_hoa.json", seed);
+        World& w = *sc.world;
+        w.set_region(mix);
+        w.settings.demand = demand;
+        struct Stand { int now = 0, most = 0, ring = 0; };
+        std::map<uint32_t, Stand> stands;
+        Run r;
+        int longest = 0;
+        drive(w, 36000, r.d, [&](int) {
+            for (const Vehicle& v : w.vehicles()) {
+                Stand& s = stands[v.id];
+                s.now = v.v < 0.3 ? s.now + 1 : 0;
+                s.most = std::max(s.most, s.now);
+                s.ring = w.net.edges[v.edge].circle >= 0 && v.v < 0.15 ? s.ring + 1 : 0;
+                longest = std::max(longest, s.ring);
+            }
+        });
+        r.on_ring = longest / 60.0;
+        for (const auto& [id, s] : stands) r.waits.push_back(s.most / 60.0);
+        return r;
+    };
+    struct Mix { const char* name; double demand, trips, wait; };
+    for (const Mix& m : {Mix{"", 1.4, 470, 240}, Mix{"motorbikes", 1.8, 780, 215}}) {
+        std::vector<std::future<Run>> runs;
+        for (uint64_t s : {1, 2, 3}) runs.push_back(std::async(std::launch::async, run, m.name, m.demand, s));
+        std::vector<double> waits;
+        double trips = 0, ring = 0;
+        long overlaps = 0;
+        bool good = true;
+        for (auto& f : runs) {
+            const Run r = f.get();
+            good &= clean(r.d);
+            overlaps += r.d.audit.overlaps;
+            trips += r.d.stats.completed / 3.0;
+            ring = std::max(ring, r.on_ring);
+            waits.insert(waits.end(), r.waits.begin(), r.waits.end());
+        }
+        std::sort(waits.begin(), waits.end());
+        const auto part = [&](double q) { return waits[static_cast<std::size_t>(waits.size() * q)]; };
+        good &= trips > m.trips && part(0.99) < m.wait && ring < 90;
+        all.ok &= good;
+        FORMAT(b, "\n        10 min, %-11s: %.0f trips; longest standstill %.0f s for half, %.0f s for 95 %%, %.0f s for 99 %%, %.0f s for all; on the ring %.0f s; overlaps=%ld%s",
+               *m.name ? m.name : "mostly cars", trips, part(0.5), part(0.95), part(0.99), waits.back(), ring, overlaps, good ? "" : "  <-- FAIL");
+        all.detail += b;
+    }
+    return all;
+}
+
+// A turn is for whoever can use it. Given to somebody who stands behind another
+// vehicle, taken back and given again, it is lost to everybody else.
+Result turns_are_kept() {
+    struct Run { const char* name; uint64_t seed; Drive d; int most = 0; };
+    const auto run = [](const char* name, uint64_t seed) {
+        Run r{name, seed, {}};
+        Scenario sc = make_scenario(name, seed);
+        World& w = *sc.world;
+        w.settings.demand = 1.4;
+        struct Turns { int grant = -1; std::vector<int> given; };
+        std::map<uint32_t, Turns> turns;
+        drive(w, 14400, r.d, [&](int t) {
+            for (const Vehicle& v : w.vehicles()) {
+                Turns& x = turns[v.id];
+                if (x.grant < 0 && v.grant >= 0 && v.v < 0.3) {
+                    std::erase_if(x.given, [&](int g) { return g < t - 600; });
+                    x.given.push_back(t);
+                    r.most = std::max(r.most, static_cast<int>(x.given.size()));
+                }
+                x.grant = v.grant;
+            }
+        });
+        return r;
+    };
+    std::vector<std::future<Run>> runs;
+    for (const auto& [name, seed] : {std::pair{"boulevard", 1}, std::pair{"boulevard", 2}, std::pair{"rush_hour", 1}})
+        runs.push_back(std::async(std::launch::async, run, name, seed));
+    Result all;
+    all.detail = "most turns given to one standing vehicle within 10 s:";
+    for (auto& f : runs) {
+        const Run r = f.get();
+        all.ok &= clean(r.d) && r.most <= 15;
+        char b[120];
+        FORMAT(b, " %s %d: %d (overlaps=%ld)", r.name, static_cast<int>(r.seed), r.most, r.d.audit.overlaps);
+        all.detail += b;
+    }
+    return all;
+}
+
 // Streets by how many vehicles are on them, busiest first.
 std::vector<int> busiest(const World& w) {
     std::map<int, int> load;
@@ -1030,6 +1159,8 @@ int main(int argc, char** argv) {
         {"test_osm_import_graph_sanity", osm_import_graph_sanity},
         {"test_osm_zero_overlap_all_presets", osm_zero_overlap_all_presets},
         {"test_roundabout_no_gridlock", roundabout_no_gridlock},
+        {"test_side_streets_get_their_turn", side_streets_get_their_turn},
+        {"test_turns_are_kept", turns_are_kept},
         {"test_osm_road_surgery_safety", osm_road_surgery_safety},
         {"test_osm_magnet_od_routing", osm_magnet_od_routing},
         {"test_osm_emergency_dispatch", osm_emergency_dispatch},

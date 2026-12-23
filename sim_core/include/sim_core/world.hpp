@@ -275,6 +275,12 @@ private:
     void request_grants();
     std::vector<int> reserved_;  // paths kept for a starved vehicle this tick
     bool may_enter(int i, int connector, double dist);
+    bool brief(const Edge& street) const;
+    double arrives(const Vehicle& v, const Edge& c) const;
+    double needs(const Vehicle& v) const;
+    double room_in(int i, const Edge& c, uint32_t* whom = nullptr) const;
+    struct Place { int street; double d, half; };
+    std::vector<Place> promised_;  // the next room in these strips is for somebody who has waited for long
     double junction_stop_gap(const Vehicle& v, bool& stop, ThreatKind& kind);
     double box_yield_gap(int i, uint32_t* whom = nullptr) const;
     double connector_speed(const Vehicle& v, const Edge& c) const;

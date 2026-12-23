@@ -106,8 +106,14 @@ struct Vehicle {
     uint64_t grant_seq = 0;
     bool exit_blocked = false;
     uint32_t waiting_for = 0;   // the vehicle that kept us from getting a grant
+    uint32_t behind = 0;        // stands in front of us, past the line, and has not been let in either
+    double ask_again = 0;       // time until which we leave the asking to them
     double wait = 0;
+    double at_edge = 0;         // s spent past the line, waiting for a gap in the ring
+    double stood = 0;           // s spent standing in queues, at the front of them or further back
     int missed = 0;             // times it could not get out of the roundabout it is on
+    double lingered = 0;        // s it has held back at the way out to let somebody pass
+    bool lets_pass = false;     // and does so now
 
     // Condition
     bool stalled = false, crashed = false, siren = false, alert = false;

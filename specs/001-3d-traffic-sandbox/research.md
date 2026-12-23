@@ -81,6 +81,45 @@
 - **Import**: every arm keeps a mouth of its own, and the ring runs on past the arms. Lights on a ring
   under 250 m are left out. Carriageways side by side must not overlap, or vehicles meet nose to nose.
 
+## R5b. Queues beside a roundabout
+
+- **Problem**: at twice the traffic it can take, a small roundabout kept moving, but one vehicle in a
+  hundred stood for 4 to 7 minutes at a stretch. Hardly anybody waited for a gap. They waited because
+  the street ahead was full, because the ring passed fewer vehicles than it could, or because two
+  vehicles stood in each other's way.
+- **Decision**:
+  - *Leaving a ring.* With somebody alongside, ease off for up to 3 s and slip in behind instead of
+    going round again. This cut the extra laps to about a third.
+  - *Room ahead* (`World::room_in`). The room in a street is what is left once everybody in it has
+    closed up behind the first one that stands. A vehicle needs its length plus the gap it keeps.
+    Room is counted per strip, so motorbikes and buses do not block each other. Two cars do not count
+    as side by side in one lane, and a turn at the far end does not count while somebody stands in the
+    way there. Both mistakes let a lorry and a van into two junctions they could not leave.
+  - *Out of the junction first.* With the tail still in a junction, a driver moves up close and does
+    not change to a strip with a shorter space, whatever lane they need later.
+  - *Whose turn.* After 15 s at the line the next room in the street ahead is kept for that driver.
+    Without lights, time spent in the queue beyond 30 s counts as well. A turn taken back because
+    another vehicle stands in front is not asked for again for 1 s. Before, one car behind a motorbike
+    got and lost its turn every other tick, and two junctions with lights stood still for minutes.
+  - *At the edge of the ring.* After 30 s past the line a driver takes smaller gaps, down to about half.
+    Lorries stood there for up to 4 minutes, because the clock stopped at the line.
+  - *Stand-offs.* Two who stand in each other's way, directly or through others, are noticed after
+    2.5 s instead of 15 s. Whoever is less far into the junction rolls back, onto the street they came
+    from if need be. Somebody at a line in another one's path goes first, and so does somebody who has
+    just come onto the map and has no room to back out.
+  - *Import* (`clear_oncoming`). A path through a junction that lies up to 0.6 m over oncoming lanes is
+    narrowed there. Two vehicles met nose to nose at such a place for minutes.
+- **Result** at Cong truong Cong Hoa, 10 min, 9 runs each: from 453 to 516 trips with mostly cars and
+  from 714 to 865 with motorbikes. The longest standstill of 99 % of the vehicles fell from 6 to
+  2.9 minutes and from 4.4 to 2.1. Trips at the other places changed by -2 to +7 %. The slowest 1 % at
+  Shibuya and Phu Dong stand about 20 s longer than before.
+- **Rejected**: longest queue first at lights (left turns then go before oncoming traffic, 8 % fewer
+  trips); more vehicles on the ring; keeping short streets empty in general (starves busy exits);
+  counting everybody in a short street as if they were about to stop, or taking smaller gaps from the
+  first second at the edge of the ring (both cost about 4 % of the trips).
+- **Left over**: what still waits is limited by capacity, mostly by the green time of one light beside
+  the ring. Two buses that meet at a corner can take a minute to sort it out.
+
 ## R6. Transport
 
 - **Decision**: a WebSocket on the existing HTTP server. Snapshots at 30 Hz, binary; the client
