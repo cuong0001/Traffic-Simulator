@@ -5,6 +5,7 @@ namespace sim {
 namespace {
 constexpr double kSpawnBuffer = 0.35;  // m of clear air required around a new body
 constexpr double kStuckAfter = 15.0;   // s
+constexpr double kAfterYou = 6.0;      // s that whoever has backed off waits for the other
 constexpr double kOverlapTolerance = 1e-3;
 
 int draw_class(Rng& rng, const Mix& mix) {
@@ -257,6 +258,7 @@ void World::run_zone(SpawnZone& z) {
     if (z.active) z.due = std::min(z.due + z.rate * (z.entrance ? settings.demand : 1.0) / 60.0 * kDt, 6.0);
     if (z.due < 1.0 && z.burst <= 0) return;
     if (z.blocked_ticks > 0) { --z.blocked_ticks; return; }  // retry a few times a second, not every tick
+    if (ring_full(net.edges[z.edge].circle)) return;
     if (z.pending_class < 0) z.pending_class = draw_class(rng_, z.mix);
     bool done = false;
     for (int k = 0; k < 6 && !done; ++k) done = try_spawn(z, static_cast<VehicleClass>(z.pending_class));
@@ -353,6 +355,21 @@ bool World::heads_queue(const Vehicle& v) const {
     return false;
 }
 
+// Is v waiting for somebody who, at the end of the chain, is waiting for v?
+bool World::in_a_circle(const Vehicle& v) const {
+    const int n = static_cast<int>(vehicles_.size());
+    const Vehicle* p = &v;
+    for (int hop = 0; hop < 64; ++hop) {
+        const int b = p->threat.body;
+        if (p->threat.kind == ThreatKind::Yield && p->waiting_for) p = find(p->waiting_for);
+        else if (p->threat.kind == ThreatKind::Vehicle && b >= 0 && b < n && vehicles_[b].id == p->threat.id) p = &vehicles_[b];
+        else return false;
+        if (!p || p->v > 0.3) return false;
+        if (p == &v) return true;
+    }
+    return false;
+}
+
 void World::watchdogs() {
     const int n = static_cast<int>(vehicles_.size());
     // Live overlap check on the committed state, with the exact boxes.
@@ -413,10 +430,24 @@ void World::watchdogs() {
             Vehicle* w = nullptr;
             for (Vehicle& q : vehicles_) if (q.id == v.touching) w = &q;
             const bool other = w && !w->immobile() && w->v < 0.3 && w->reverse <= 0 && (w->spec->length < v.spec->length) != (v.wedge_count % 2 == 1);
-            (other ? *w : v).reverse = 2.4;
+            Vehicle& back = other ? *w : v;
+            back.reverse = 2.4;
+            if (w && !w->immobile()) {
+                // Backing off is of no use if both then push on again at once.
+                Vehicle& on = other ? v : *w;
+                back.touching = on.id;
+                back.after_you = kAfterYou;
+                back.assist = on.after_you = 0;
+                on.assist = 6.0;
+            }
             ++v.wedge_count;
         }
         if (v.v > 2.5) v.wedge_count = 0;
+        if (v.after_you > 0 && v.reverse <= 0) {
+            const Vehicle* w = find(v.touching);
+            v.after_you -= kDt;
+            if (!w || (w->pose.p - v.pose.p).norm() > w->half_length() + v.half_length() + 1.5) v.after_you = 0;  // gone
+        }
 
         // Deadlock breaker: tighter margins and a turn out of order for a while.
         if (v.v < 0.1 && !v.lawful_wait) v.stuck_time += kDt;
@@ -432,14 +463,16 @@ void World::watchdogs() {
                 // They stand at their line, a little too far out for our turn: they roll back, we squeeze by.
                 w->reverse = 4.0;
                 v.assist = 6.0;
-            } else if (w && w->edge != v.edge && v.threat.gap < 1.5 && w->threat.kind == ThreatKind::Vehicle && w->threat.id == v.id) {
+            } else if (w && w->edge != v.edge && v.threat.gap < 1.5 && ((w->threat.kind == ThreatKind::Vehicle && w->threat.id == v.id) || (w->threat.kind == ThreatKind::Yield && in_a_circle(v)))) {
                 // Nose to nose across a junction, each waiting for the other: whoever is
                 // less far into it backs out, and the other one is helped through.
                 const auto into = [&](const Vehicle& q) { return net.edges[q.edge].connector ? q.s : q.s - net.edges[q.edge].length(); };
                 Vehicle& back = into(v) < into(*w) ? v : *w;
                 Vehicle& on = &back == &v ? *w : v;
                 back.reverse = 3.0;
-                back.assist = 0;
+                back.touching = on.id;
+                back.after_you = kAfterYou;
+                back.assist = on.after_you = 0;
                 on.reverse = 0;
                 on.assist = 6.0;
             } else {

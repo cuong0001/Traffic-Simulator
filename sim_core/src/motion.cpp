@@ -93,6 +93,7 @@ void World::commit(int i) {
         return;
     }
 
+    if (v.after_you > 0) v.accel_cmd = std::min(v.accel_cmd, v.v > 0 ? -2.0 : 0.0);
     // --- longitudinal: brakes bite faster than engines pull
     v.a = approach(v.a, v.accel_cmd, (v.accel_cmd < v.a ? 45.0 : 9.0) * kDt);
     const double v0 = v.v;
@@ -221,6 +222,7 @@ void World::commit(int i) {
             v.d_target -= l.offset;
             v.merge_d -= l.offset;
             v.merge_want = 0;
+            if (!net.edges[v.edge].connector) v.wait = 0;
             choose_link(v);
         }
     }

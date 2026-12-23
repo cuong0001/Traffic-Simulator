@@ -51,13 +51,35 @@
   already granted, gap to higher-priority traffic, and room to leave. Grants are numbered, and
   inside the junction the lower number goes first, so waiting cannot form a cycle.
 - **As built**, four rules were added while tuning against the QA suite:
-  - *Roundabouts are metered.* Entries are held back by how full the stretch they join is. A ring
-    without slack locks solid.
+  - *Roundabouts* have rules of their own, see R5a.
   - *Right hook.* A vehicle turning right waits for a motorbike beside it that goes straight on.
-  - *Starvation.* After 15 s at the line (18 s for the next space on a ring) others hold back.
+  - *Starvation.* After 15 s at the line others hold back.
     Strict priority alone can keep a minor movement waiting without end under heavy load.
   - *Stuck means no progress.* The 15 s watchdog restarts after 2 m of movement, so creeping along in
     a queue is not reported as being stuck, and lawful waits (red light, zebra, bus stop) do not count.
+
+  - *Swapping turns.* If whose turn it is cannot go because of somebody who waits for them, the two
+    swap. Whoever backs off from a contact then waits up to 6 s for the other, or both push on again.
+  - *Two waiting for each other are not a queue.* A wait is lawful only if the chain of vehicles ends
+    at a real reason, so the watchdog does see a closed circle.
+
+## R5a. Roundabouts
+
+- **Problem**: numbered grants suit a crossing, where everybody leaves the box again. On a ring they
+  made ring traffic wait for entrants and stop in front of a full exit. Then the one behind stops,
+  and so on round the ring until the first waits for itself.
+- **Decision** (`sim_core/src/circles.cpp`): the ring never waits. Places on it are limited to 28 % of
+  its area and handed out longest wait first. An entrant takes a gap in the strip it needs, a smaller
+  one the longer it has waited. Whoever cannot get out goes round again, with priority next time; the
+  second time a jammed street is in the way, they choose another exit.
+- **Why it cannot lock**: on the ring there is always a legal move, and it does not depend on anybody
+  outside the ring. The vehicles waiting outside stand where nobody else has to pass, which includes
+  the junction before: nobody enters it to queue for the ring.
+- **Rejected**: metering by how full the next stretch is (locks when the exits are blocked); letting a
+  starved entry pause the ring (a quarter less traffic); more vehicles on the ring (33 % and 42 %
+  gave no more trips and slower traffic).
+- **Import**: every arm keeps a mouth of its own, and the ring runs on past the arms. Lights on a ring
+  under 250 m are left out. Carriageways side by side must not overlap, or vehicles meet nose to nose.
 
 ## R6. Transport
 

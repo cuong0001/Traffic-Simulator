@@ -507,16 +507,17 @@ const std::vector<std::string>& presets() {
 }
 
 // The same files the page offers offline, found from the repository or a build folder in it.
-Scenario load_preset(const std::string& id, uint64_t seed, ImportReport* report = nullptr) {
+Scenario load_place(const std::string& file, uint64_t seed, ImportReport* report = nullptr) {
     for (const char* up : {"", "../", "../../"}) {
-        const std::string path = std::string(up) + "data/osm/" + id + ".json";
+        const std::string path = up + file;
         if (FILE* f = std::fopen(path.c_str(), "rb")) {
             std::fclose(f);
             return import_map(sandbox::parse_map(sandbox::load_json(path)), seed, report);
         }
     }
-    throw std::runtime_error("data/osm/" + id + ".json not found; run this from the repository");
+    throw std::runtime_error(file + " not found; run this from the repository");
 }
+Scenario load_preset(const std::string& id, uint64_t seed, ImportReport* report = nullptr) { return load_place("data/osm/" + id + ".json", seed, report); }
 
 // Runs f(preset) for all of them side by side and joins what they say.
 Result each_preset(const std::function<Result(const std::string&)>& f) {
@@ -642,6 +643,86 @@ Result osm_zero_overlap_all_presets() {
                (d.audit.first.empty() ? c.audit.first : d.audit.first).c_str());
         return {clean(d) && clean(c) && d.least_per_minute > 5, b};
     });
+}
+
+// A small roundabout with eleven ways in, twelve ways out and no lights: Công
+// trường Cộng Hòa. This is where turn-taking either works or seizes up.
+Result roundabout_no_gridlock() {
+    const auto on_ring = [](const World& w, const Vehicle& v) {
+        const Edge& e = w.net.edges[v.edge];
+        return e.ring || (e.connector && w.net.edges[e.from].ring && w.net.edges[e.to].ring);
+    };
+    struct Rush { std::string name; Drive d; std::vector<uint64_t> per_minute; double frozen = 0; };
+    // Up to twice the traffic it can take, for eight minutes.
+    const auto rush = [&](const char* mix, double demand, uint64_t seed) {
+        Scenario sc = load_place("tests/data/cong_hoa.json", seed);
+        World& w = *sc.world;
+        w.set_region(mix);
+        w.settings.demand = demand;
+        Rush r{mix, {}, {}, 0};
+        uint64_t last = 0;
+        int still = 0;
+        drive(w, 28800, r.d, [&](int t) {
+            int all = 0, moving = 0;
+            for (const Vehicle& v : w.vehicles()) if (on_ring(w, v)) { ++all; moving += v.v > 0.5; }
+            still = all > 5 && moving * 10 < all ? still + 1 : 0;  // nine out of ten stand
+            r.frozen = std::max(r.frozen, still / 60.0);
+            if (t % 3600 == 0) { r.per_minute.push_back(w.stats().completed - last); last = w.stats().completed; }
+        });
+        return r;
+    };
+    // As many vehicles on the ring as fit, all in each other's way. Everybody gets out.
+    struct Packed { Drive d; int vehicles = 0; double empty = 0; };
+    const auto packed = [&](uint64_t seed) {
+        Scenario sc = load_place("tests/data/cong_hoa.json", seed);
+        World& w = *sc.world;
+        w.settings.demand = 0;
+        std::vector<int> ring;
+        for (const Edge& e : w.net.edges) if (e.ring && !e.connector) ring.push_back(e.id);
+        Rng rng(seed * 77);
+        Packed p;
+        for (int k = 0; k < 40000; ++k) {
+            const Edge& e = w.net.edges[ring[static_cast<std::size_t>(rng.uniform() * ring.size())]];
+            const double u = rng.uniform();
+            const VehicleClass cls = u < 0.6 ? VehicleClass::Motorbike : u < 0.95 ? VehicleClass::Car : VehicleClass::Bus;
+            if (w.drop(cls, e.id, rng.uniform() * e.length(), (rng.uniform() - 0.5) * e.width)) ++p.vehicles;
+        }
+        while (!w.vehicles().empty() && p.empty < 300) {
+            drive(w, 60, p.d);
+            p.empty += 1;
+            if (std::none_of(w.vehicles().begin(), w.vehicles().end(), [&](const Vehicle& v) { return on_ring(w, v); })) break;
+        }
+        return p;
+    };
+    std::vector<std::future<Packed>> packs;
+    for (uint64_t s : {1, 2, 3}) packs.push_back(std::async(std::launch::async, packed, s));
+    std::vector<std::future<Rush>> rushes;
+    rushes.push_back(std::async(std::launch::async, rush, "motorbikes", 1.0, 1));
+    rushes.push_back(std::async(std::launch::async, rush, "motorbikes", 1.8, 2));
+    rushes.push_back(std::async(std::launch::async, rush, "", 1.4, 3));
+    Result all;
+    all.detail = "11 ways in, 12 out, no lights";
+    for (auto& f : rushes) {
+        const Rush r = f.get();
+        uint64_t late = 0, low = ~0ull;
+        for (std::size_t m = 4; m < r.per_minute.size(); ++m) { late += r.per_minute[m]; low = std::min(low, r.per_minute[m]); }
+        const double mean = static_cast<double>(late) / (r.per_minute.size() - 4);
+        const bool good = clean(r.d) && mean > (r.name.empty() ? 35 : 50) && low > 20 && r.frozen < 5;
+        all.ok &= good;
+        char b[300];
+        FORMAT(b, "\n        8 min of rush hour, %-11s: %.0f trips a minute after the first four, worst minute %llu, ring at a standstill for %.0f s at most, overlaps=%ld%s",
+               r.name.empty() ? "mostly cars" : r.name.c_str(), mean, static_cast<unsigned long long>(low), r.frozen, r.d.audit.overlaps, good ? "" : "  <-- FAIL");
+        all.detail += b;
+    }
+    for (auto& f : packs) {
+        const Packed p = f.get();
+        const bool good = clean(p.d) && p.vehicles > 60 && p.empty < 240;
+        all.ok &= good;
+        char b[200];
+        FORMAT(b, "\n        packed with %d vehicles: empty after %.0f s, overlaps=%ld%s", p.vehicles, p.empty, p.d.audit.overlaps, good ? "" : "  <-- FAIL");
+        all.detail += b;
+    }
+    return all;
 }
 
 // Streets by how many vehicles are on them, busiest first.
@@ -948,6 +1029,7 @@ int main(int argc, char** argv) {
         {"test_osm_performance_budget", osm_performance_budget},
         {"test_osm_import_graph_sanity", osm_import_graph_sanity},
         {"test_osm_zero_overlap_all_presets", osm_zero_overlap_all_presets},
+        {"test_roundabout_no_gridlock", roundabout_no_gridlock},
         {"test_osm_road_surgery_safety", osm_road_surgery_safety},
         {"test_osm_magnet_od_routing", osm_magnet_od_routing},
         {"test_osm_emergency_dispatch", osm_emergency_dispatch},

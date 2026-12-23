@@ -11,6 +11,11 @@
 
 namespace sim {
 
+namespace {
+constexpr double kInside = 1.0;     // m/s that a metre further in is worth to whoever goes on round
+constexpr double kExitLane = 45;     // m before the exit of a roundabout to start moving out
+}
+
 void World::gather_neighbours(int i, double back, double ahead, std::vector<Neighbour>& out) const {
     const Vehicle& v = vehicles_[i];
     out.clear();
@@ -135,6 +140,8 @@ void World::plan_lateral(int i) {
     struct Need { double lo, hi, dist; };
     std::array<Need, 4> needs{};
     int need_count = 0;
+    int leaves_ring = -1, leaves_from = -1;  // the way out of a roundabout, and the street it starts from
+    double to_ring = e.circle >= 0 ? 0 : 1e9, to_exit = 1e9;
     const double to_end = std::max(0.0, e.length() - v.s - hl);
     {
         int edge = v.edge, link = v.link;
@@ -144,6 +151,8 @@ void World::plan_lateral(int i) {
             const Link& l = from.links[link];
             const Edge& next = net.edges[l.to];
             off += l.offset;
+            if (next.circle >= 0) to_ring = std::min(to_ring, dist + (from.connector ? 0.0 : next.length()));
+            if (from.circle >= 0 && next.circle < 0) { leaves_ring = l.to; leaves_from = edge; to_exit = dist; }
             if (next.width < from.width - 0.1) {
                 const double room = std::max(0.0, next.width / 2 - hw - 0.1);
                 Need n{off - room, off + room, dist};
@@ -159,8 +168,15 @@ void World::plan_lateral(int i) {
             link = v.dest >= 0 ? net.next_link(edge, v.dest, v.heavy()) : -1;
         }
     }
-    // Staying on a ring past the next exit: keep to the inside.
-    const bool circulating = !e.connector && e.end_junction >= 0 && net.junctions[e.end_junction].roundabout && e.start_junction >= 0 && need_count == 0;
+    // On a ring, keep to the inside until our exit comes up: the outside is for
+    // those who are getting in and out.
+    // It starts before getting in: left for going round, right for leaving soon.
+    const bool ring_next = e.circle >= 0 || to_ring < 60;
+    double early = kExitLane * (1 + v.missed);
+    if (e.circle >= 0 && need_count) early = std::max(early, 12 + 1.4 * v.v * std::max(0.0, needs[need_count - 1].lo - v.d) / (0.75 * sp.lateral_speed));
+    const bool circulating = ring_next && to_exit > (e.circle >= 0 ? early : to_ring + kExitLane);
+    if (circulating && e.circle >= 0) need_count = 0;
+    const double inside = !ring_next ? 0.0 : circulating ? kInside : -kInside;
     const double bus_d = bay && v.s > bay->bay0 - 45 ? std::min(hi, e.width / 2 + (v.s > bay->bay0 ? bay->bay_width : 0)) - hw - 0.25 : 1e9;
 
     const double v0 = std::min(cruise_speed(v), std::max(3.0, v.v + 6.0));
@@ -197,7 +213,7 @@ void World::plan_lateral(int i) {
         // A strip with something immovable in it leads nowhere, whatever turn it
         // would have been right for. Every step towards one that does is worth taking.
         if (solids_ahead && dead_end(d)) u -= 30 + 2.0 * detour(d);
-        if (circulating) u -= 0.5 * (d + e.width / 2);
+        u -= inside * d;
         if (!e.limits.empty()) {
             for (double x = 8; x < 170; x += 9) {
                 double l2, h2;
@@ -249,6 +265,17 @@ void World::plan_lateral(int i) {
         if ((wish > 0 ? right_blocked : left_blocked) && blocker_speed < 1e8 && v.v > 2.0)
             v.match_speed = std::max(1.5, blocker_speed - 1.5);
     }
+
+    // ---- about to leave a ring, with somebody on the outside who stays on it:
+    //      settle who goes first before it comes to that
+    if (leaves_ring >= 0 && to_exit < 25 && !v.siren)
+        for (const Neighbour& n : nb) {
+            if (n.solid || n.d < v.d + 0.3 || n.a + n.hl < -hl - 1.0 || n.a - n.hl > hl + 0.5) continue;
+            Vehicle& w = vehicles_[n.body];
+            const int l = w.dest >= 0 ? net.next_link(leaves_from, w.dest, w.heavy()) : -1;
+            if (l >= 0 && net.edges[net.edges[leaves_from].links[l].to].circle < 0) continue;  // leaves here too
+            sort_out(v, w, n.a + n.hl < hl);
+        }
 
     const double shift = v.d_target - v.d;
     if (std::abs(shift) > (v.cls == VehicleClass::Motorbike ? 0.9 : 0.7)) v.blinker = shift > 0 ? 1 : -1;

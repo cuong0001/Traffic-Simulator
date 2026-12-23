@@ -205,7 +205,9 @@ Place open_place(const json& doc, const std::string& id) {
         p.scene = sim::make_scenario(str(doc, "base"));
     } else {
         const sim::MapSpec spec = parse_map(doc);
-        p.scene = sim::import_map(spec);
+        sim::ImportReport report;
+        p.scene = sim::import_map(spec, 1, &report);
+        p.notes = std::move(report.notes);
         p.side = spec.left_hand ? -1 : 1;
         p.spec = doc;
         p.spec.erase("edits");

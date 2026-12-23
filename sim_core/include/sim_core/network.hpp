@@ -108,6 +108,8 @@ struct Edge {
     double rank = 3;
     int twin = -1;        // the opposite carriageway of the same street
     bool ring = false;    // part of a roundabout
+    int circle = -1;      // which one: streets of the ring, and the paths that lead along it
+    double ring_from = 0; // a path that enters a ring: from here on it is on it
     bool yields = false;  // gives way where there are no lights
     double pull = 1;      // for an exit: its share of the destinations
 
@@ -178,8 +180,12 @@ struct Junction {
     std::vector<int> connectors, approaches, exits;
     int signal = -1;
     bool roundabout = false;
+    int circle = -1;  // the ring it is on
     int group_count = 0;
 };
+
+// A roundabout as a whole.
+struct Circle { double length = 0, area = 0; };  // m round, and m2 of asphalt
 
 struct CrosswalkStop { int edge; double s; };
 struct Crosswalk {
@@ -207,6 +213,7 @@ class Network {
 public:
     std::vector<Edge> edges;
     std::vector<Junction> junctions;
+    std::vector<Circle> circles;
     std::vector<Signal> signals;
     std::vector<Crosswalk> crosswalks;
     std::vector<BusStop> bus_stops;
@@ -262,6 +269,7 @@ public:
     std::vector<int> stranded() const;
 
 private:
+    void find_circles();
     void find_conflicts();
     void find_conflicts(int junction, int first);  // only pairs with a path numbered `first` or later
     void measure(Edge& e) const;

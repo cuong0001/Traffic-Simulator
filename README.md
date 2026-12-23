@@ -172,6 +172,10 @@ specs/             Specification, plan, decisions and the network protocol.
   cone or a bus pulling out.
 - **Junctions are reserved by area.** Two paths that cross cannot be granted for
   the same moment.
+- **Roundabouts never wait.** Traffic on the ring does not stop for those who want
+  in. Places on the ring are limited and go to whoever has waited longest. A driver
+  who cannot get out goes round once more, and is let out first next time; if the
+  street behind the exit is jammed, they take another one.
 - **Overlap is refused, not repaired.** Before a vehicle moves, its new outline is
   checked against every solid body near it. If the move would touch one, the
   vehicle makes a shorter move or stays put. The debugger counts how often this
@@ -184,7 +188,7 @@ messages between server and browser in
 ## Testing the sandbox
 
 ```
-build/qa_simulation_suite                    # all of it, about 4 minutes
+build/qa_simulation_suite                    # all of it, about 6 minutes
 build/qa_simulation_suite performance        # tests whose name contains the word
 ```
 
@@ -204,6 +208,7 @@ on purpose.
 | `test_spawn_zone_safety` | Nothing is ever created on top of something else |
 | `test_osm_import_graph_sanity` | Every imported street is usable and leads to a way out, and no turn leads through a third street |
 | `test_osm_zero_overlap_all_presets` | No overlap in 10,000 steps of each bundled place at rush hour |
+| `test_roundabout_no_gridlock` | A small roundabout with eleven ways in and no lights keeps moving at up to twice the traffic it can take, and a packed ring empties |
 | `test_osm_road_surgery_safety` | No overlap or jump while streets, lanes and lights change under traffic |
 | `test_osm_magnet_od_routing` | Vehicles visit a destination and traffic keeps flowing |
 | `test_osm_emergency_dispatch` | An ambulance reaches its target and others make way |
@@ -224,7 +229,11 @@ node --test "tests/client/*.test.mjs"
 
 - A place is a circle of at most 600 m. Turn restrictions in OpenStreetMap are not
   read; forbid turns by hand where it matters.
-- Lights on real roundabouts are timed by the importer, not by the city's plan.
+- Lights on real roundabouts are timed by the importer, not by the city's plan. On
+  a ring of less than 250 m they are left out, because the queue at a red light
+  would reach back to the entry before it. Click a junction to switch them on.
+- A roundabout that gets more traffic than it can pass keeps moving, but queues
+  grow in the streets that lead to it. A vehicle there can stand for minutes.
 - Close-up aerial photos do not exist everywhere. A coarser one, or a street map,
   is used instead.
 - Pedestrians are drawn, not simulated: a crosswalk stops traffic on a fixed

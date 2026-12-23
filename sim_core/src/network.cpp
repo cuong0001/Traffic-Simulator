@@ -296,6 +296,7 @@ void Network::rewire() {
     sinks_.clear();
     for (const Edge& e : edges) if (e.links.empty() && e.flow == Flow::Open) sinks_.push_back(e.id);
     set_targets(std::move(wanted_targets_));
+    find_circles();
 }
 
 void Network::set_targets(std::vector<int> streets) {

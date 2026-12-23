@@ -18,6 +18,7 @@ import { MiniMap } from './player_ux/minimap.js';
 import { Picker } from './player_ux/mappicker.js';
 import { whyNotSpec } from './osm/spec.js';
 import { Rig } from './player_ux/cameras.js';
+import { sentence } from './player_ux/dom.js';
 import { Input, isField } from './player_ux/input.js';
 import { Tools } from './player_ux/tools.js';
 import { Hud, SPEEDS } from './player_ux/hud.js';
@@ -263,7 +264,11 @@ class App {
   async openSpec(spec) {
     this.hud.veil('Building the city');
     const r = await this.conn.send('map', { spec });
-    if (r.ok) { if (r.skipped) this.toast(`${r.skipped} saved ${r.skipped > 1 ? 'changes' : 'change'} no longer fit and were left out`, 'warn'); return true; }
+    if (r.ok) {
+      if (r.skipped) this.toast(`${r.skipped} saved ${r.skipped > 1 ? 'changes' : 'change'} no longer fit and were left out`, 'warn');
+      for (const note of r.notes ?? []) this.toast(sentence(note));
+      return true;
+    }
     this.hud.veil(null);
     this.toast(r.error, 'warn');
     return false;

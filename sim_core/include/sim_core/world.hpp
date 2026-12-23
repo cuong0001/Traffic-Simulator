@@ -115,6 +115,7 @@ struct Stats {
     uint64_t interventions = 0;   // moves refused while losing more than 1 m/s
     uint64_t assists = 0;         // deadlock-breaker activations
     uint64_t crashes = 0;
+    uint64_t laps = 0;            // exits missed on a roundabout: round once more
     double mean_speed = 0;        // m/s over moving-capable vehicles
     double throughput = 0;        // completed trips per minute, last 60 s
 };
@@ -209,6 +210,7 @@ private:
     void watchdogs();
     bool sweeps_past(const Vehicle& v, const Vehicle& w) const;
     bool heads_queue(const Vehicle& v) const;
+    bool in_a_circle(const Vehicle& v) const;
     void place(Vehicle& v) const;
     void map_obstacle(Obstacle& o, std::size_t first_edge = 0) const;
     void rebuild_hash();
@@ -269,13 +271,29 @@ private:
     struct Occupant { int veh; double s; };  // centre position in the connector's coordinates
     void update_junctions();
     int hooked_by(int i, int cid, double dist) const;
-    bool side_by_side(const Vehicle& v, const Edge& c, const Vehicle& w, const Edge& o) const;
+    bool stays_outside(const Vehicle& v, const Edge& c, const Vehicle& w, const Edge& o) const;
     void request_grants();
-    std::vector<int> reserved_, reserved_rings_;  // paths and ring stretches kept for a starved vehicle this tick
+    std::vector<int> reserved_;  // paths kept for a starved vehicle this tick
     bool may_enter(int i, int connector, double dist);
     double junction_stop_gap(const Vehicle& v, bool& stop, ThreatKind& kind);
-    double box_yield_gap(int i) const;
+    double box_yield_gap(int i, uint32_t* whom = nullptr) const;
     double connector_speed(const Vehicle& v, const Edge& c) const;
+
+    // --- circles.cpp
+    std::vector<double> taken_;  // per roundabout: m2 in use or promised
+    std::vector<char> kept_;     // per roundabout: the next places are for somebody who has waited for long
+    void update_circles();
+    bool ring_full(int circle) const;
+    bool entering(const Edge& c) const;
+    bool room_beyond(int i, const Edge& c) const;
+    bool joins_queue(const Edge& c) const;
+    void other_way_out(Vehicle& v, int from, int jammed);
+    void sort_out(Vehicle& leaving, Vehicle& staying, bool ahead) const;
+    bool exit_crossed(int i, const Edge& c, double dist) const;
+    void go_round(int i);
+    bool may_join(int i, int connector, double dist);
+    uint32_t gap_blocked_by(int i, const Edge& c, const Conflict& k, double front) const;
+    double ring_hold(int i, int connector, double front, uint32_t* whom = nullptr) const;
 
     // --- motion.cpp
     void commit(int i);

@@ -254,9 +254,10 @@ json Session::command(Client& c, const json& m) {
             return {{"streets", std::count_if(q.edges.begin(), q.edges.end(), [](const sim::Edge& e) { return !e.connector; })}, {"junctions", q.junctions.size()}};
         }
         opened_ = *doc;
-        const int skipped = p.skipped;
+        json out = {{"skipped", p.skipped}, {"notes", p.notes}};
         show(std::move(p));
-        return {{"id", place_.scene.info.id}, {"skipped", skipped}};
+        out["id"] = place_.scene.info.id;
+        return out;
     }
     if (what == "save") return {{"file", save_place(place_)}};
     if (what == "road" || what == "lane" || what == "junction" || what.starts_with("magnet") || what == "removeMagnet" || what.starts_with("dispatch")) {

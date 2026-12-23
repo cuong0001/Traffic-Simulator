@@ -20,6 +20,7 @@ struct Place {
     nlohmann::json spec;  // null for a built-in scenario
     double side = 1;      // -1: the country drives on the left, so the world is seen mirrored
     int skipped = 0;      // saved edits that no longer fit
+    std::vector<std::string> notes;  // what was built differently from the map
 };
 
 // `doc` is a DynamicMapSpec, or a file made by save_place(). Throws when it cannot be used.

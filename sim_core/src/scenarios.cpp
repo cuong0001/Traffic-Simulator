@@ -161,7 +161,7 @@ void roundabout(Scenario& sc) {
     const double half = 0.40;             // junction arc either side of each arm, radians
     std::vector<int> weave(4), outs(4), ins(4);
     for (int k = 0; k < 4; ++k)
-        weave[k] = n.add_arc({0, 0}, R, k * kPi / 2 + half, (k + 1) * kPi / 2 - half, 2, lane, 8.5);
+        n.edges[weave[k] = n.add_arc({0, 0}, R, k * kPi / 2 + half, (k + 1) * kPi / 2 - half, 2, lane, 8.5)].ring = true;
     for (int k = 0; k < 4; ++k) {
         const Vec2 dir = heading(k * kPi / 2);
         const auto [out, in] = street(n, dir * (R + 21), dir * 200, s);

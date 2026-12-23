@@ -52,7 +52,9 @@ std::vector<Movement> plan_movements(const Network& n, int in, const std::vector
             m.m0 = to.lanes - use;
         } else if (k < rights) {
             m.turn = m.angle > -0.35 && !to.ring && !from.ring ? Turn::Straight : Turn::Right;
-            const int mine = through >= 0 ? (lanes >= 4 && to.lanes >= 2 ? 2 : 1) : (lefts ? std::max(1, lanes / 2) : lanes);
+            // The outer two lanes of a ring may leave it, where the street has room for both.
+            const bool leaves = from.ring && !to.ring;
+            const int mine = through >= 0 ? (lanes >= (leaves ? 3 : 4) && to.lanes >= 2 ? 2 : 1) : (lefts ? std::max(1, lanes / 2) : lanes);
             use = std::min(mine, to.lanes);
             first = lanes - use;
             m.m0 = to.lanes - use;
@@ -70,6 +72,17 @@ std::vector<Movement> plan_movements(const Network& n, int in, const std::vector
         }
         m.l0 = first;
         m.l1 = first + use - 1;
+        // Over to a road that runs alongside: into the lanes that are nearest, not
+        // across all of them to the far edge.
+        if (k != through && m.turn == Turn::Straight && std::abs(wrap_angle(start_yaw(to) - yaw)) < 0.35) {
+            const double mid = (from.lane_center(m.l0) + from.lane_center(m.l1)) / 2;
+            double least = 1e9;
+            for (int l = 0; l + use <= to.lanes; ++l) {
+                const Vec2 land = to.spine.eval(0, (to.lane_center(l) + to.lane_center(l + use - 1)) / 2).p - at;
+                const double aside = std::abs(land.dot(heading(yaw).right()) - mid);
+                if (aside < least - 0.01) { least = aside; m.m0 = l; }
+            }
+        }
     }
     return moves;
 }
@@ -98,8 +111,7 @@ void set_priorities(Network& n, int j) {
         Edge& c = n.edges[id];
         const bool minor = n.edges[c.from].yields;
         const int kind = c.turn == Turn::Left ? 0 : (c.turn == Turn::Right ? 1 : 2);
-        if (c.turn == Turn::Merge) c.priority = 1;
-        else if (jn.roundabout) c.priority = 5;
+        if (jn.roundabout) c.priority = n.edges[c.from].ring ? 5 : 1;
         else if (!ranked) c.priority = 1 + kind;
         else c.priority = minor ? (kind ? 2 : 1) : 3 + kind;
     }

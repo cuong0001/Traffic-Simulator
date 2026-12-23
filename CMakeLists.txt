@@ -144,6 +144,7 @@ add_library(sim_core STATIC
     sim_core/src/perception.cpp
     sim_core/src/lateral.cpp
     sim_core/src/junctions.cpp
+    sim_core/src/circles.cpp
     sim_core/src/scenarios.cpp
     sim_core/src/wiring.cpp
     sim_core/src/import_graph.cpp

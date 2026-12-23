@@ -5,6 +5,8 @@
 namespace sim {
 
 namespace {
+constexpr int kLongestQueue = 200;  // vehicles
+
 // Smallest coordinate along `u` of the part of a box inside the rectangle
 // [0, len] x [-half, half] of the frame (o, u). Returns 1e9 when they miss.
 double clip_min_along(const Obb& b, Vec2 o, Vec2 u, double len, double half) {
@@ -253,10 +255,8 @@ void World::perceive(int i) {
     ThreatKind kind = ThreatKind::Signal;
     const double junction_gap = junction_stop_gap(v, stop, kind);
     if (stop) stop_at(kind, junction_gap);
-    if (!assisted) {
-        const double box = box_yield_gap(i);
-        if (box < 1e8) stop_at(ThreatKind::Yield, box);
-    }
+    uint32_t whom = 0;
+    if (const double box = box_yield_gap(i, &whom); box < 1e8) stop_at(ThreatKind::Yield, box);
     for (int c : net.edges[v.edge].crosswalks) {
         const Crosswalk& cw = net.crosswalks[c];
         if (!cw.warning() && !cw.walking()) continue;
@@ -283,7 +283,7 @@ void World::perceive(int i) {
     }
 
     // ---- courtesy: open a gap for someone ahead who must get into this strip
-    if (v.merge_want == 0 && !v.siren) {
+    if (v.merge_want == 0 && !v.siren && (net.edges[v.edge].circle < 0 || v.v > 3)) {  // a ring keeps moving
         for (int j : on_edge_[v.edge]) {
             const Vehicle& w = vehicles_[j];
             // Whoever has waited for long is let in even by those who feel they have done their share.
@@ -327,8 +327,21 @@ void World::perceive(int i) {
         case ThreatKind::Obstacle:
             v.lawful_wait = v.boxed_in;
             break;
+        case ThreatKind::Yield: {  // at a roundabout, or in the queue for one: until it is our turn
+            const Edge &at = net.edges[v.edge], &path = at.connector || v.link < 0 ? at : net.edges[at.links[v.link].to];
+            if (at.connector && entering(at)) v.waiting_for = whom;
+            // Unless they wait for us in turn: standing in their way is no courtesy.
+            v.lawful_wait = (entering(path) && !in_a_circle(v)) || (path.connector && !at.connector && v.exit_blocked && joins_queue(path));
+            break;
+        }
         default: break;
     }
+    // The reason has to be a real one at the far end. Vehicles that wait for each
+    // other in a ring would vouch for each other for ever: there the count never
+    // stops growing.
+    const bool second_hand = v.threat.kind == ThreatKind::Vehicle || v.threat.kind == ThreatKind::Merge;
+    v.lawful_hops = v.lawful_wait && second_hand ? vehicles_[v.threat.body].lawful_hops + 1 : 0;
+    if (v.lawful_hops > kLongestQueue) v.lawful_wait = false;
 }
 
 }  // namespace sim

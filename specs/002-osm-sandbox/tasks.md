@@ -59,6 +59,14 @@
 - [X] T127 README, protocol, plans
 - [X] T128 Final run of the QA suite, client tests, classic suites and `run.bat`
 
+## Phase 8: Roundabouts without gridlock
+
+**Independent Test**: `build/qa_simulation_suite roundabout_no_gridlock`
+
+- [X] T129 Turn-taking on rings in `sim_core/src/circles.cpp`
+- [X] T130 Arms, ring and side-by-side carriageways without overlaps in `sim_core/src/import.cpp` and `wiring.cpp`
+- [X] T131 `test_roundabout_no_gridlock` with the map in `tests/data/cong_hoa.json`
+
 ## Dependencies
 
 Phase 1 blocks everything. US2, US4 and US5 can be tried on the built-in scenarios without US1.

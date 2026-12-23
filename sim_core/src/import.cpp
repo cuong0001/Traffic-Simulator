@@ -20,6 +20,8 @@ constexpr double kMedian = 0.5;       // m of paint between opposing lanes
 constexpr double kMostInflow = 88;  // vehicles per minute at normal demand, whatever the size of the map
 constexpr double kLoop = 8.0;         // m: radius of the turning loop at a dead end
 constexpr double kLoopReach = 21.0;   // m of street the loop takes up
+constexpr double kArc = 9.0;          // m between two arms of a roundabout for them to stay apart
+constexpr double kLitRing = 250;      // m round a roundabout from which its lights are of any use
 constexpr double kEntry = 22.0;       // m a street needs so that a truck can appear on it
 constexpr double kLift = 6.2;         // m between the decks of a crossing on two levels
 constexpr double kRamp = 0.09;        // steepest slope up to it
@@ -109,6 +111,7 @@ public:
         find_heights();
         shape_runs();
         separate();
+        even_out();
         plan_moves();
         widen_turns();
         make_edges();
@@ -278,8 +281,17 @@ private:
             const bool small = std::min(a.h, b.h) < 4 || (chain(a.chain).ring || chain(b.chain).ring);
             const double corner = (used ? (small ? 5.0 : 6.5) : 1.0) / std::tan(phi / 2);
             const double share = parting && !a.in && !b.in ? 0.35 : 1.0;
-            need[i] = std::max(need[i], std::min(share * (ta + corner), 34.0));
-            need[j] = std::max(need[j], std::min(share * (tb + corner), 34.0));
+            // A ring runs on past its arms: only a corner that somebody turns takes
+            // a piece out of it, and an arm reaches as far as the kerb of the ring.
+            const bool ra = chain(a.chain).ring, rb = chain(b.chain).ring;
+            if (ra && rb) continue;
+            // An arm that comes in at a slant lies on the ring for a while.
+            if ((ra || rb) && phi < kPi / 2) {
+                double& t = need[ra ? i : j];
+                t = std::max(t, std::min(((ra ? a.h : b.h) - 0.5) / std::tan(phi), 14.0));
+            }
+            if (!ra || used) need[i] = std::max(need[i], std::min(share * (ta + corner), ra ? 11.0 : 34.0));
+            if (!rb || used) need[j] = std::max(need[j], std::min(share * (tb + corner), rb ? 11.0 : 34.0));
         }
         for (int i = 0; i < n; ++i) {
             double& t = all[{arms[i].chain, arms[i].end}];
@@ -287,7 +299,9 @@ private:
         }
     }
 
-    double needed(const Run& r) const { return r.ring ? 9.0 : (r.rank >= 3.5 ? 15.0 : 11.0); }
+    bool on_ring(int n) const { return std::any_of(g_.nodes[n].ends.begin(), g_.nodes[n].ends.end(), [&](int c) { return chain(c).ring; }); }
+
+    double needed(const Run& r) const { return r.ring ? 5.0 : (r.rank >= 3.5 ? 15.0 : 11.0); }
 
     // Two junctions with no room for a vehicle between them are one junction.
     void merge_junctions() {
@@ -312,6 +326,9 @@ private:
             Run& r = runs_[worst];
             const int x = find(r.from), y = find(r.to);
             bool merge = kind_[r.from] == Joint && kind_[r.to] == Joint;
+            // Every arm of a roundabout keeps a mouth of its own, or those who wait
+            // to get in would stand in the way of those who want to get out.
+            if ((r.ring || on_ring(r.from) != on_ring(r.to)) && r.len > kArc) merge = false;
             if (merge && x != y) {
                 double extent = 0;
                 for (int p : members[x]) for (int q : members[y]) extent = std::max(extent, (g_.nodes[p].p - g_.nodes[q].p).norm());
@@ -580,6 +597,25 @@ private:
             }
             for (std::size_t k = 0; k < runs_.size(); ++k)
                 if (runs_[k].alive && (touched[k] || (runs_[k].twin >= 0 && touched[runs_[k].twin]))) shape(runs_[k]);
+        }
+    }
+
+    // A short piece of a road whose neighbours had to be narrowed is as wide as they
+    // are, or it would stick out into the oncoming lanes.
+    void even_out() {
+        for (Run& r : runs_) {
+            if (!r.alive || r.ring || r.twin >= 0 || r.name.empty() || kind_[r.from] != Joint || kind_[r.to] != Joint || length_of(r.pts) > 60) continue;
+            const Run *before = nullptr, *after = nullptr;
+            const auto along = [](const Run& a, const Run& b) { return (a.pts.back() - a.pts[a.pts.size() - 2]).unit().dot((b.pts[1] - b.pts[0]).unit()) > 0.94; };
+            for (const Run& o : runs_) {
+                if (!o.alive || o.name != r.name || o.lanes != r.lanes || &o == &r) continue;
+                if (kind_[o.to] == Joint && find(o.to) == find(r.from) && along(o, r)) before = &o;
+                if (kind_[o.from] == Joint && find(o.from) == find(r.to) && along(r, o)) after = &o;
+            }
+            if (!before || !after || std::max(before->lane_w, after->lane_w) >= r.lane_w) continue;
+            r.lane_w = std::max(before->lane_w, after->lane_w);
+            r.shift = (before->shift + after->shift) / 2;
+            shape(r);
         }
     }
 
@@ -927,6 +963,7 @@ private:
     }
 
     void make_signals() {
+        int unlit = 0;
         for (Junction& j : n_.junctions) {
             const int cl = cluster_of_[j.id];
             if (kind_[cl] == Loop) continue;
@@ -944,6 +981,7 @@ private:
             // No lights in the data, but too busy to work without.
             const bool busy = !j.roundabout && j.approaches.size() >= 4 && major >= 3 && lanes >= 6;
             if (!mapped && !busy) continue;
+            if (j.circle >= 0 && n_.circles[j.circle].length < kLitRing) { ++unlit; continue; }
             Signal s;
             if (!plan_phases(n_, j.id, s)) continue;
             s.id = static_cast<int>(n_.signals.size());
@@ -971,6 +1009,9 @@ private:
             set_stop_lines(n_, j.id);
             ++rep_.signals;
         }
+        // On a small ring the queue at a red light reaches back over the entry before
+        // it, and then nobody moves. Vehicles take turns there instead.
+        if (unlit) rep_.notes.push_back("the roundabout is too small for traffic lights: vehicles take turns");
     }
 
     bool ring_through(const Junction& j) const {

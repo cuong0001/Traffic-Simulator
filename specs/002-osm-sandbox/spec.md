@@ -66,3 +66,5 @@ A mini-map shows roads, congestion, zones, incidents and the camera, and moves t
 - **SC-102**: Mean tick under 4 ms with 300 or more vehicles on a 350 m map.
 - **SC-103**: All earlier suites still pass with unchanged limits.
 - **SC-104**: 60 FPS on an integrated GPU with a preset loaded.
+- **SC-105**: A small roundabout with eleven ways in, at up to twice the traffic it can take, never has
+  nine out of ten vehicles on the ring standing for 5 s, and completes trips every minute.

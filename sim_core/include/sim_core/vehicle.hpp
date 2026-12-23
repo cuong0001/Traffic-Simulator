@@ -98,6 +98,7 @@ struct Vehicle {
     Threat threat;
     double accel_cmd = 0;
     bool lawful_wait = false;   // stationary for a good reason, directly or through the queue
+    int lawful_hops = 0;        // how many vehicles ahead that reason is
     bool boxed_in = false;      // no way round a blockage exists
 
     // Junction
@@ -106,12 +107,14 @@ struct Vehicle {
     bool exit_blocked = false;
     uint32_t waiting_for = 0;   // the vehicle that kept us from getting a grant
     double wait = 0;
+    int missed = 0;             // times it could not get out of the roundabout it is on
 
     // Condition
     bool stalled = false, crashed = false, siren = false, alert = false;
     int wedge_count = 0;
     uint32_t touching = 0;           // last body that refused us a move
     double wedged = 0, reverse = 0;  // s pressed against something; s left of backing off
+    double after_you = 0;       // s left, once backed off, of letting `touching` go first
     bool in_the_way = false;  // holds up somebody who already has the right of way
     Vec2 stuck_at;            // where the current stop began
     double courtesy = 0;  // s spent holding a gap open; negative while taking a rest from it
